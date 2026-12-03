@@ -1,0 +1,217 @@
+import asyncio
+import logging
+import os
+
+import httpx
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
+from telegram.error import BadRequest
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.request import HTTPXRequest
+
+from .agent_client import AgentClient
+from .bridge import Bridge, TopicNotFound, with_receipt
+from .config import Config
+from . import settings_parser
+from .store import Store
+from .watchdog import Liveness, watch
+
+log = logging.getLogger(__name__)
+
+# A long poll lasts up to 10 s and PTB backs off for at most 30 s between failed
+# attempts, so 90 s without a successful getUpdates call means polling is stuck
+# (or the network is down, and a fresh process costs nothing).
+POLLING_STALE_AFTER = 90
+WATCHDOG_INTERVAL = 15
+
+COMMANDS = [
+    BotCommand("sessions", "Сессии без темы (в General)"),
+    BotCommand("start", "Запустить сессию с заданными настройками"),
+    BotCommand("check_start_settings", "Как будет запущена сессия"),
+    BotCommand("clear_task", "Очистить текст задачи"),
+    BotCommand("workdir", "Папка новой сессии: /workdir <путь>"),
+    BotCommand("agent", "Агент (harness) новой сессии"),
+    BotCommand("model", "Сменить модель сессии"),
+    BotCommand("effort", "Сменить уровень рассуждений"),
+    BotCommand("pause", "Пауза"),
+    BotCommand("interrupt", "Прервать текущий шаг"),
+    BotCommand("run", "Продолжить"),
+    BotCommand("diff", "Изменения в рабочей папке"),
+]
+
+
+class TrackedRequest(HTTPXRequest):
+    """getUpdates transport that records each successful call."""
+
+    def __init__(self, liveness, **kwargs):
+        super().__init__(**kwargs)
+        self.liveness = liveness
+
+    async def do_request(self, *args, **kwargs):
+        # Failures do not count: a leaked proxy connection once made every call fail
+        # instantly with "Pool timeout" for hours while the bot looked alive.
+        result = await super().do_request(*args, **kwargs)
+        self.liveness.mark()
+        return result
+
+
+def _raise_if_topic_gone(exc, thread_id):
+    if "thread not found" in str(exc).lower():
+        raise TopicNotFound(thread_id) from exc
+    raise exc
+
+
+class TelegramAdapter:
+    def __init__(self, bot, chat_id):
+        self.bot = bot
+        self.chat_id = chat_id
+
+    @staticmethod
+    def _markup(buttons):
+        if not buttons:
+            return None
+        # A (label, data) pair is a row of its own; a list of pairs is one row.
+        rows = [item if isinstance(item, list) else [item] for item in buttons]
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in rows]
+        )
+
+    async def send(self, thread_id, text, buttons=None):
+        try:
+            message = await self.bot.send_message(
+                self.chat_id, text, message_thread_id=thread_id, reply_markup=self._markup(buttons)
+            )
+        except BadRequest as exc:
+            _raise_if_topic_gone(exc, thread_id)
+        return message.message_id
+
+    async def edit(self, message_id, text, buttons=None):
+        try:
+            await self.bot.edit_message_text(
+                text, chat_id=self.chat_id, message_id=message_id, reply_markup=self._markup(buttons)
+            )
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
+
+    async def typing(self, thread_id):
+        try:
+            await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING, message_thread_id=thread_id)
+        except BadRequest as exc:
+            _raise_if_topic_gone(exc, thread_id)
+
+    async def send_file(self, thread_id, filename, data):
+        await self.bot.send_document(self.chat_id, document=data, filename=filename, message_thread_id=thread_id)
+
+    async def create_topic(self, name):
+        topic = await self.bot.create_forum_topic(self.chat_id, name)
+        return topic.message_thread_id
+
+
+def thread_of(message):
+    return message.message_thread_id if message.is_topic_message else None
+
+
+def build_app(cfg):
+    liveness = Liveness()
+    app = (
+        Application.builder()
+        .token(cfg.bot_token)
+        .get_updates_request(TrackedRequest(liveness, connection_pool_size=1))
+        .build()
+    )
+    http = httpx.AsyncClient(
+        base_url=cfg.agent_server_url, headers={"X-Session-API-Key": cfg.session_api_key}, timeout=30
+    )
+    tg = TelegramAdapter(app.bot, cfg.chat_id)
+    bridge = Bridge(
+        AgentClient(http), Store(cfg.db_path), tg, cfg.default_workdir,
+        parse=settings_parser.parse,
+    )
+
+    def guarded(handler):
+        async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+            chat, user = update.effective_chat, update.effective_user
+            if not cfg.allows(chat and chat.id, user and user.id):
+                log.warning("Ignored update from chat=%s user=%s", chat and chat.id, user and user.id)
+                return
+            message = update.effective_message
+            thread_id = thread_of(message) if message else None
+
+            async def react(emoji):
+                await app.bot.set_message_reaction(cfg.chat_id, update.message.message_id, reaction=emoji)
+
+            async def action():
+                await handler(update, context, thread_id)
+
+            try:
+                if update.message and update.message.text:
+                    await with_receipt(react, action)
+                else:
+                    await action()
+            except TopicNotFound:
+                bridge.store.forget(thread_id)
+            except Exception as exc:
+                log.exception("Handler failed")
+                await tg.send(thread_id, f"⚠️ {type(exc).__name__}: {exc}")
+
+        return wrapper
+
+    async def on_topic_created(update, context, thread_id):
+        await bridge.topic_created(thread_id, update.effective_message.forum_topic_created.name)
+
+    async def on_topic_closed(update, context, thread_id):
+        await bridge.topic_closed(thread_id)
+
+    async def on_text(update, context, thread_id):
+        message = update.effective_message
+        reply = message.reply_to_message
+        await bridge.text(thread_id, message.text, reply_to=reply.message_id if reply else None)
+
+    async def on_command(update, context, thread_id):
+        name = update.effective_message.text.split()[0][1:].split("@")[0]
+        await bridge.command(thread_id, name, " ".join(context.args))
+
+    async def on_button(update, context, thread_id):
+        query = update.callback_query
+        await query.answer()
+        await bridge.callback(thread_id, query.data)
+
+    async def poll_forever():
+        while True:
+            try:
+                await bridge.poll_once()
+            except Exception:
+                log.exception("Polling agent-server failed")
+            await asyncio.sleep(cfg.poll_interval)
+
+    async def post_init(application):
+        await application.bot.set_my_commands(COMMANDS)
+        application.bot_data["poller"] = asyncio.create_task(poll_forever())
+        application.bot_data["watchdog"] = asyncio.create_task(
+            watch(liveness, POLLING_STALE_AFTER, WATCHDOG_INTERVAL)
+        )
+
+    async def post_shutdown(application):
+        application.bot_data["poller"].cancel()
+        application.bot_data["watchdog"].cancel()
+        await http.aclose()
+
+    app.post_init = post_init
+    app.post_shutdown = post_shutdown
+    app.add_handler(MessageHandler(filters.StatusUpdate.FORUM_TOPIC_CREATED, guarded(on_topic_created)))
+    app.add_handler(MessageHandler(filters.StatusUpdate.FORUM_TOPIC_CLOSED, guarded(on_topic_closed)))
+    app.add_handler(CommandHandler([c.command for c in COMMANDS], guarded(on_command)))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guarded(on_text)))
+    app.add_handler(CallbackQueryHandler(guarded(on_button), pattern=r"^(open|agent|model|effort|do|q|qd|qs):"))
+    return app
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx and ExtBot log full request URLs, and Telegram URLs contain the bot token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("telegram.ext.ExtBot").setLevel(logging.INFO)
+    # PTB reports polling retries (timeouts, proxy errors) only at DEBUG on this logger.
+    logging.getLogger("telegram.ext").setLevel(logging.DEBUG)
+    build_app(Config.from_env(os.environ)).run_polling(allowed_updates=Update.ALL_TYPES)

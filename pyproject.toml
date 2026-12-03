@@ -1,0 +1,28 @@
+[project]
+name = "openhands-telegram"
+version = "0.1.0"
+description = "Control OpenHands agent-server conversations from Telegram forum topics"
+authors = [
+    { name = "Agentic Harness contributors" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "python-telegram-bot>=22.8",
+]
+
+[project.scripts]
+openhands-telegram = "openhands_telegram:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

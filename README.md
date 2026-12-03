@@ -1,0 +1,124 @@
+# OpenHands Telegram
+
+Control [OpenHands Agent Canvas](https://github.com/nikitosl/OpenHands) sessions
+from Telegram forum topics. One topic maps to one Agent Server conversation, so
+the same session can be continued from a phone or from Canvas.
+
+This repository is a component of
+[Agentic Harness](https://github.com/nikitosl/agentic-harness). It is an
+independent community integration, not an official OpenHands or Telegram
+project.
+
+## Features
+
+- Create a conversation from a new Telegram topic and configure its workspace,
+  agent, title, and task before starting it.
+- Forward later topic messages to the linked conversation and mirror Canvas
+  messages and agent replies back to Telegram.
+- Use `/sessions` to attach conversations that do not have a topic yet.
+- Control a session with `/pause`, `/interrupt`, `/run`, `/diff`, `/model`, and
+  `/effort`.
+- Answer Claude Code `AskUserQuestion` and Codex `request_user_input` prompts
+  through inline buttons when the Agent Server `acp_questions` experiment is
+  enabled.
+- Detect a stalled Telegram polling connection and exit so a service manager
+  can restart the bot.
+
+## Security model
+
+> [!WARNING]
+> Telegram users allowed by this bot can send tasks to coding agents with access
+> to the configured workspaces. Use a private group, restrict
+> `TELEGRAM_ALLOWED_USER_IDS`, protect both API keys, and keep the Agent Server
+> on a trusted network. See [SECURITY.md](SECURITY.md).
+
+The current ACP setup may run Claude Code or Codex with action confirmations
+bypassed when the Agent Server approves requests. Closing a topic pauses its
+conversation; it does not revoke workspace access.
+
+## Requirements
+
+- Python 3.12 or later
+- [uv](https://docs.astral.sh/uv/)
+- A running OpenHands Agent Server/Canvas instance
+- A Telegram group with forum topics enabled
+- `claude` CLI only if free-form session-setting parsing is desired
+
+## Telegram setup
+
+1. Create a bot with [@BotFather](https://t.me/BotFather).
+2. Run `/setprivacy` for the bot and choose **Disable**.
+3. Create a private group, enable topics, and add the bot.
+4. Make the bot an administrator with permission to manage topics.
+5. Run `/setjoingroups` for the bot and choose **Disable**.
+
+## Install
+
+```bash
+git clone https://github.com/nikitosl/openhands-telegram.git
+cd openhands-telegram
+uv sync --all-groups
+cp .env.example .env
+```
+
+Edit `.env` with the BotFather token, Telegram group ID, allowed user IDs, and
+Agent Server URL. Never commit `.env`.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | yes | Token issued by BotFather |
+| `TELEGRAM_CHAT_ID` | yes | Forum group ID, usually beginning with `-100` |
+| `TELEGRAM_ALLOWED_USER_IDS` | yes | Comma-separated Telegram user IDs |
+| `AGENT_SERVER_URL` | yes | Agent Server base URL |
+| `OH_SESSION_API_KEY_PATH` | no | Session key file; defaults to `~/.openhands/agent-canvas/api-key.txt` |
+| `OPENHANDS_TELEGRAM_PROJECTS_ROOT` | no | Directory whose child folders may be selected as workspaces; defaults to `~/Documents/programs` |
+| `DEFAULT_WORKDIR` | no | Default workspace; defaults to the current user's home directory |
+| `BOT_DB_PATH` | no | Topic-to-conversation SQLite database; defaults to `bot.sqlite3` |
+| `POLL_INTERVAL` | no | Agent polling interval in seconds; defaults to `3` |
+
+The Agent Server key is read from its file and is not stored in `.env`.
+`HTTPS_PROXY` is honored by the Telegram client when present.
+
+## Run
+
+Run interactively:
+
+```bash
+uv run --env-file .env openhands-telegram
+```
+
+On macOS, install the included per-user launchd service:
+
+```bash
+scripts/service.sh install
+scripts/service.sh status
+scripts/service.sh restart
+scripts/service.sh uninstall
+```
+
+The service log is `~/Library/Logs/openhands-telegram.log`. The service uses
+`caffeinate -s` to prevent idle sleep while the Mac is on AC power. A closed lid
+or explicit sleep still stops connectivity.
+
+## How session setup works
+
+Before `/start`, messages in a new topic are parsed into workspace, agent, and
+task settings. The parser invokes `claude -p` in an isolated temporary directory
+without user hooks, MCP servers, tools, or session persistence. If parsing fails,
+the full message becomes the task. Use `/workdir`, `/agent`, `/clear_task`, or
+`/check_start_settings` for explicit control.
+
+## Test
+
+```bash
+uv run pytest
+```
+
+For a manual smoke test, start the bot, run `/sessions` in the General topic,
+attach a session, and confirm that messages flow in both directions. Then create
+a new topic, select a workspace, start a short task, and verify `/diff`, `/pause`,
+and `/run`.
+
+## License
+
+[MIT](LICENSE)
