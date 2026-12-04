@@ -7,13 +7,23 @@ it (Claude Code's "Other", Codex's note) is its own-words answer, given by
 replying to that message. A free-text field on its own is a question of its own.
 """
 
+import re
+
 SKIP = "Пропустить"
 DONE = "Готово"
+# Room the previews may take in one message; Telegram allows 4096 characters.
+PREVIEW_LIMIT = 3000
+
+
+def _preview(option):
+    preview = ((option.get("_meta") or {}).get("_claude/askUserQuestionOption") or {}).get("preview")
+    return preview if isinstance(preview, str) and preview.strip() else None
 
 
 def _options(options):
     return [
         {"value": o["const"], "label": o.get("title") or o["const"], "description": o.get("description")}
+        | ({"preview": _preview(o)} if _preview(o) else {})
         for o in options
     ]
 
@@ -37,12 +47,32 @@ def parse_groups(schema):
     return groups
 
 
+def split_question(text):
+    """Text ending in a question, split into the sentences before it and the question (as Canvas does)."""
+    trimmed = text.strip()
+    if not re.search(r"\?[\"»”')]*$", trimmed):
+        return None, text
+    ends = [m for m in re.finditer(r"[.!?…][\"»”')]*\s+", trimmed) if trimmed[m.end()].isupper()]
+    if not ends:
+        return None, text
+    cut = ends[-1].end()
+    return trimmed[:cut].strip(), trimmed[cut:]
+
+
 def render_group(message, groups, index):
     group = groups[index]
     header = "❓ " + (group["title"] or "Вопрос")
     if len(groups) > 1:
         header += f" ({index + 1}/{len(groups)})"
-    lines = [header, group["description"] or message]
+    # The question's context, then option previews (a DoD, a mockup), then the question itself.
+    context, question = split_question(group["description"] or message)
+    previews = [o for o in group["options"] if o.get("preview")]
+    lines = [context + "\n"] if context else []
+    for o in previews:
+        limit = PREVIEW_LIMIT // len(previews)
+        text = o["preview"] if len(o["preview"]) <= limit else o["preview"][:limit] + "…"
+        lines += [f"«{o['label']}»:", text + "\n"]
+    lines += [header, question]
     lines += [f"• {o['label']} — {o['description']}" if o["description"] else f"• {o['label']}" for o in group["options"]]
     if group["kind"] == "multi":
         lines.append("(можно несколько)")
