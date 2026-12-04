@@ -94,6 +94,14 @@ class TelegramAdapter:
             if "not modified" not in str(exc).lower():
                 raise
 
+    async def delete_topic(self, thread_id):
+        try:
+            await self.bot.delete_forum_topic(self.chat_id, thread_id)
+        except BadRequest as exc:
+            # Already deleted in Telegram: nothing left to remove.
+            if not any(s in str(exc).lower() for s in ("thread not found", "topic_id_invalid")):
+                raise
+
     async def typing(self, thread_id):
         try:
             await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING, message_thread_id=thread_id)
