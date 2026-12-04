@@ -87,6 +87,7 @@ class FakeTelegram:
         self.gone = set()
         self.typed = []
         self.edits = {}
+        self.deleted_topics = []
 
     async def send(self, thread_id, text, buttons=None):
         if thread_id in self.gone:
@@ -96,6 +97,9 @@ class FakeTelegram:
 
     async def edit(self, message_id, text, buttons=None):
         self.edits[message_id] = (text, buttons)
+
+    async def delete_topic(self, thread_id):
+        self.deleted_topics.append(thread_id)
 
     async def typing(self, thread_id):
         if thread_id in self.gone:
@@ -363,28 +367,41 @@ async def test_missing_workdir_is_rejected(env, tmp_path):
     assert "не найдена" in tg.sent[-1][1]
 
 
-async def test_poll_unbinds_topic_of_deleted_conversation(env):
+async def test_deleted_session_deletes_its_topic(env):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
     agent.deleted.add("conv-1")
     await bridge.poll_once()
     await bridge.poll_once()
 
-    assert store.get(7).conversation_id is None
-    assert len(tg.sent) == 1
-    assert "удалена" in tg.sent[0][1]
+    assert tg.deleted_topics == [7]
+    assert store.get(7) is None
+    assert tg.sent == []
 
 
-async def test_message_to_deleted_conversation_becomes_new_task(env):
+async def test_archived_session_deletes_its_topic(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "idle", "tags": {"archived": "true"}}]
+    agent.events["conv-1"] = [{"kind": "MessageEvent", "source": "agent", "timestamp": "2026-12-03T10:00:00",
+                               "llm_message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}}]
+    await bridge.poll_once()
+
+    assert tg.deleted_topics == [7]
+    assert store.get(7) is None
+    assert tg.sent == []
+
+
+async def test_message_to_deleted_session_deletes_its_topic(env, parser):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
     agent.deleted.add("conv-1")
     await bridge.text(7, "Задача заново")
 
+    assert tg.deleted_topics == [7]
+    assert store.get(7) is None
+    assert parser.calls == []
     assert not any(c[0] == "create" for c in agent.calls)
-    assert store.get(7).conversation_id is None
-    assert store.get(7).task == "Задача заново"
-    assert tg.sent[-1][2] == SETTINGS_BUTTONS
 
 
 async def test_poll_forgets_deleted_topic(env):
@@ -398,6 +415,8 @@ async def test_poll_forgets_deleted_topic(env):
     await bridge.poll_once()
 
     assert store.get(7) is None
+    assert tg.deleted_topics == []
+    assert not any(c[0] in ("pause", "send") for c in agent.calls)
 
 
 LIVE = {

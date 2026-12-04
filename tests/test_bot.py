@@ -1,5 +1,5 @@
 import pytest
-from telegram.error import TimedOut
+from telegram.error import BadRequest, TimedOut
 
 from openhands_telegram import bot
 from openhands_telegram.watchdog import Liveness
@@ -35,3 +35,12 @@ async def test_failed_get_updates_does_not_count_as_progress(monkeypatch):
     monkeypatch.setattr(bot.HTTPXRequest, "do_request", ok)
     await request.do_request("https://api.telegram.org/getUpdates", "POST")
     assert not liveness.stale(90)
+
+
+@pytest.mark.parametrize("error", ["Message thread not found", "TOPIC_ID_INVALID"])
+async def test_deleting_an_already_deleted_topic_is_not_an_error(error):
+    class FakeBot:
+        async def delete_forum_topic(self, chat_id, thread_id):
+            raise BadRequest(error)
+
+    await bot.TelegramAdapter(FakeBot(), -100).delete_topic(7)

@@ -17,7 +17,6 @@ TOPIC_PROMPT = (
     "/check_start_settings — проверить, /start — запустить"
 )
 NOT_BOUND = "В этой теме ещё нет сессии — опишите задачу и запустите её: /start."
-DELETED = "🗑 Сессия удалена на сервере. Опишите новую задачу и запустите её: /start."
 START_NEEDS_TASK = "Сначала опишите задачу текстом или голосом."
 ALREADY_RUNNING = "Сессия уже запущена."
 # One row of buttons under every settings message; each runs the command it names.
@@ -100,9 +99,8 @@ class Bridge:
             self.sent_texts.setdefault(topic.conversation_id, []).append(text.strip())
             return True
         except ConversationNotFound:
-            self.store.unbind(thread_id)
-            await self.tg.send(thread_id, DELETED)
-            return False
+            await self._session_deleted(thread_id)
+            return True
 
     async def _apply_settings_text(self, thread_id, text):
         profiles = await self.agent.list_profiles()
@@ -361,16 +359,23 @@ class Bridge:
                 try:
                     await self._poll_topic(topic)
                 except ConversationNotFound:
-                    self.store.unbind(topic.thread_id)
-                    await self.tg.send(topic.thread_id, DELETED)
+                    await self._session_deleted(topic.thread_id)
             except TopicNotFound:
                 self.store.forget(topic.thread_id)
             except Exception:
                 log.exception("Polling %s failed", topic.conversation_id)
 
+    async def _session_deleted(self, thread_id):
+        """The session was deleted or archived in OpenHands: its topic goes too."""
+        self.store.forget(thread_id)
+        await self.tg.delete_topic(thread_id)
+
     async def _poll_topic(self, topic):
         events = await self.agent.events_since(topic.conversation_id, topic.last_ts)
         conv = await self.agent.get_conversation(topic.conversation_id)
+        if (conv.get("tags") or {}).get("archived") == "true":
+            await self._session_deleted(topic.thread_id)
+            return
         await self._forward(topic, events)
         if conv.get("execution_status") == "running":
             await self.tg.typing(topic.thread_id)
