@@ -35,6 +35,8 @@ project.
 The current ACP setup may run Claude Code or Codex with action confirmations
 bypassed when the Agent Server approves requests. Closing a topic pauses its
 conversation; it does not revoke workspace access.
+Deleting or archiving a conversation in OpenHands deletes its topic. Deleting a topic in
+Telegram only unlinks it; the conversation keeps running in OpenHands.
 
 ## Requirements
 
