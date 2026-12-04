@@ -138,3 +138,66 @@ def test_a_codex_question_shows_its_question_not_the_generic_message():
     text = render_group("Codex needs your input to continue.", groups, 0)
 
     assert text.splitlines()[:2] == ["❓ Color", "Which color do you prefer?"]
+
+
+def _with_preview(text):
+    return {"_meta": {"_claude/askUserQuestionOption": {"preview": text}}}
+
+
+DOD = "Поведение\n[ ] Кнопка экспорта\n    с фильтрами"
+PREVIEWED = {
+    "type": "object",
+    "properties": {
+        "question_0": {
+            "type": "string",
+            "title": "DoD",
+            "description": "Согласовать DoD?",
+            "oneOf": [
+                {"const": "Согласен", "title": "Согласен", **_with_preview(DOD)},
+                {"const": "Нужны правки", "title": "Нужны правки"},
+            ],
+        },
+        "question_0_custom": {"type": "string", "title": "Other"},
+    },
+}
+
+
+def test_option_previews_come_before_the_question_with_their_option_name():
+    text = render_group("Please answer the following questions.", parse_groups(PREVIEWED), 0)
+
+    assert text.startswith(f"«Согласен»:\n{DOD}\n\n❓ DoD\nСогласовать DoD?")
+    assert "• Нужны правки" in text
+
+
+def test_the_question_context_comes_first_then_previews_then_the_question():
+    question = PREVIEWED["properties"]["question_0"] | {"description": "Я разобрал задачу. Бухгалтерия копирует руками. Согласовать DoD?"}
+    schema = {"properties": {"question_0": question}}
+
+    text = render_group("Please answer the following questions.", parse_groups(schema), 0)
+
+    assert text.startswith(f"Я разобрал задачу. Бухгалтерия копирует руками.\n\n«Согласен»:\n{DOD}\n\n❓ DoD\nСогласовать DoD?\n")
+
+
+def test_a_single_question_message_is_split_the_same_way():
+    question = PREVIEWED["properties"]["question_0"] | {"description": None}
+    schema = {"properties": {"question_0": question}}
+
+    text = render_group("Я разобрал задачу. Согласовать DoD?", parse_groups(schema), 0)
+
+    assert text.startswith(f"Я разобрал задачу.\n\n«Согласен»:\n{DOD}\n\n❓ DoD\nСогласовать DoD?\n")
+
+
+def test_a_question_without_context_stays_whole():
+    groups = parse_groups(CLAUDE_TWO)
+
+    assert render_group("m", groups, 0).splitlines()[:2] == ["❓ Кэш (1/2)", "Какую базу использовать для кэша?"]
+
+
+def test_a_preview_too_long_for_telegram_is_cut():
+    long_option = {"const": "A", "title": "A", **_with_preview("x" * 5000)}
+    schema = {"properties": {"q": PREVIEWED["properties"]["question_0"] | {"oneOf": [long_option]}}}
+
+    text = render_group("m", parse_groups(schema), 0)
+
+    assert len(text) < 4096
+    assert "x…\n" in text
