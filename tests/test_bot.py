@@ -1,8 +1,8 @@
 import pytest
 from telegram.error import BadRequest, TimedOut
 
-from openhands_telegram import bot
-from openhands_telegram.watchdog import Liveness
+from agentic_harness_telegram_connector import bot
+from agentic_harness_telegram_connector.watchdog import Liveness
 
 
 class FakeClock:

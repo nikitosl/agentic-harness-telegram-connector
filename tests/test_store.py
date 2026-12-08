@@ -1,6 +1,6 @@
 import sqlite3
 
-from openhands_telegram.store import Store
+from agentic_harness_telegram_connector.store import Store
 
 
 def test_pending_topic_then_bind_survives_restart(tmp_path):

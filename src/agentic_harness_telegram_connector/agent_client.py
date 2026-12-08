@@ -9,7 +9,7 @@ def _check(response):
 
 
 class AgentClient:
-    """Thin async wrapper over the OpenHands agent-server REST API."""
+    """Thin async wrapper over the Agent Server REST API."""
 
     def __init__(self, http):
         self.http = http

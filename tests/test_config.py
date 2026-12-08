@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from openhands_telegram.config import Config
+from agentic_harness_telegram_connector.config import Config
 
 
 def make_env(**overrides):

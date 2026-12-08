@@ -1,13 +1,12 @@
-# OpenHands Telegram
+# Agentic Harness Telegram Connector
 
-Control [OpenHands Agent Canvas](https://github.com/nikitosl/OpenHands) sessions
+Control [Agentic Harness UI](https://github.com/nikitosl/agentic-harness-ui) sessions
 from Telegram forum topics. One topic maps to one Agent Server conversation, so
-the same session can be continued from a phone or from Canvas.
+the same session can be continued from a phone or from the UI.
 
 This repository is a component of
 [Agentic Harness](https://github.com/nikitosl/agentic-harness). It is an
-independent community integration, not an official OpenHands or Telegram
-project.
+independent community integration, not an official Telegram project.
 
 ## Features
 
@@ -35,14 +34,14 @@ project.
 The current ACP setup may run Claude Code or Codex with action confirmations
 bypassed when the Agent Server approves requests. Closing a topic pauses its
 conversation; it does not revoke workspace access.
-Deleting or archiving a conversation in OpenHands deletes its topic. Deleting a topic in
-Telegram only unlinks it; the conversation keeps running in OpenHands.
+Deleting or archiving a conversation in the UI deletes its topic. Deleting a topic in
+Telegram only unlinks it; the conversation keeps running in the UI.
 
 ## Requirements
 
 - Python 3.12 or later
 - [uv](https://docs.astral.sh/uv/)
-- A running OpenHands Agent Server/Canvas instance
+- A running Agent Server (started by Agentic Harness UI)
 - A Telegram group with forum topics enabled
 - `claude` CLI only if free-form session-setting parsing is desired
 
@@ -57,8 +56,8 @@ Telegram only unlinks it; the conversation keeps running in OpenHands.
 ## Install
 
 ```bash
-git clone https://github.com/nikitosl/openhands-telegram.git
-cd openhands-telegram
+git clone https://github.com/nikitosl/agentic-harness-telegram-connector.git
+cd agentic-harness-telegram-connector
 uv sync --all-groups
 cp .env.example .env
 ```
@@ -73,7 +72,7 @@ Agent Server URL. Never commit `.env`.
 | `TELEGRAM_ALLOWED_USER_IDS` | yes | Comma-separated Telegram user IDs |
 | `AGENT_SERVER_URL` | yes | Agent Server base URL |
 | `OH_SESSION_API_KEY_PATH` | no | Session key file; defaults to `~/.openhands/agent-canvas/api-key.txt` |
-| `OPENHANDS_TELEGRAM_PROJECTS_ROOT` | no | Directory whose child folders may be selected as workspaces; defaults to `~/Documents/programs` |
+| `AGENTIC_HARNESS_TELEGRAM_PROJECTS_ROOT` | no | Directory whose child folders may be selected as workspaces; defaults to `~/Documents/programs` |
 | `DEFAULT_WORKDIR` | no | Default workspace; defaults to the current user's home directory |
 | `BOT_DB_PATH` | no | Topic-to-conversation SQLite database; defaults to `bot.sqlite3` |
 | `POLL_INTERVAL` | no | Agent polling interval in seconds; defaults to `3` |
@@ -86,7 +85,7 @@ The Agent Server key is read from its file and is not stored in `.env`.
 Run interactively:
 
 ```bash
-uv run --env-file .env openhands-telegram
+uv run --env-file .env agentic-harness-telegram-connector
 ```
 
 On macOS, install the included per-user launchd service:
@@ -98,7 +97,7 @@ scripts/service.sh restart
 scripts/service.sh uninstall
 ```
 
-The service log is `~/Library/Logs/openhands-telegram.log`. The service uses
+The service log is `~/Library/Logs/agentic-harness-telegram-connector.log`. The service uses
 `caffeinate -s` to prevent idle sleep while the Mac is on AC power. A closed lid
 or explicit sleep still stops connectivity.
 

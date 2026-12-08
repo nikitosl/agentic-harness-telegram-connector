@@ -3,10 +3,10 @@
 # Usage: scripts/service.sh install|uninstall|restart|status
 set -euo pipefail
 
-LABEL="dev.agentic-harness.openhands-telegram"
+LABEL="dev.agentic-harness.telegram-connector"
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG="$HOME/Library/Logs/openhands-telegram.log"
+LOG="$HOME/Library/Logs/agentic-harness-telegram-connector.log"
 DOMAIN="gui/$(id -u)"
 UV="$(command -v uv)"
 
@@ -31,7 +31,7 @@ write_plist() {
         <string>--frozen</string>
         <string>--env-file</string>
         <string>.env</string>
-        <string>openhands-telegram</string>
+        <string>agentic-harness-telegram-connector</string>
     </array>
 
     <key>WorkingDirectory</key>
