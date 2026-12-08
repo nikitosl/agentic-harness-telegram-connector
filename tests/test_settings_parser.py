@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from openhands_telegram.settings_parser import (
+from agentic_harness_telegram_connector.settings_parser import (
     extract_json,
     list_projects,
     parse,
@@ -32,7 +32,7 @@ def test_list_projects_skips_files_and_hidden(tmp_path):
 
 def test_projects_root_can_be_overridden_from_the_environment(tmp_path):
     assert resolve_projects_root(
-        {"OPENHANDS_TELEGRAM_PROJECTS_ROOT": str(tmp_path)}
+        {"AGENTIC_HARNESS_TELEGRAM_PROJECTS_ROOT": str(tmp_path)}
     ) == tmp_path
 
 

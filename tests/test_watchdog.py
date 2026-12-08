@@ -1,6 +1,6 @@
 import pytest
 
-from openhands_telegram.watchdog import Liveness, watch
+from agentic_harness_telegram_connector.watchdog import Liveness, watch
 
 
 class FakeClock:

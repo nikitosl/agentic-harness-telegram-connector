@@ -1,4 +1,4 @@
-from openhands_telegram.questions import (
+from agentic_harness_telegram_connector.questions import (
     answer_text,
     build_content,
     group_buttons,

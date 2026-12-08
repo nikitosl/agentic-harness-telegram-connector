@@ -366,7 +366,7 @@ class Bridge:
                 log.exception("Polling %s failed", topic.conversation_id)
 
     async def _session_deleted(self, thread_id):
-        """The session was deleted or archived in OpenHands: its topic goes too."""
+        """The session was deleted or archived in the UI: its topic goes too."""
         self.store.forget(thread_id)
         await self.tg.delete_topic(thread_id)
 

@@ -1,9 +1,9 @@
 import httpx
 import pytest
 
-from openhands_telegram.agent_client import ConversationNotFound
-from openhands_telegram.bridge import Bridge, TopicNotFound, with_receipt
-from openhands_telegram.store import Store
+from agentic_harness_telegram_connector.agent_client import ConversationNotFound
+from agentic_harness_telegram_connector.bridge import Bridge, TopicNotFound, with_receipt
+from agentic_harness_telegram_connector.store import Store
 
 
 class FakeAgent:
