@@ -1,4 +1,4 @@
-from openhands_telegram.events import render_diff, render_event, split_text
+from agentic_harness_telegram_connector.events import render_diff, render_event, split_text
 
 
 def message(source, text):

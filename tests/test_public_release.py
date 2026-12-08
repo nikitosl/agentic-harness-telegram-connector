@@ -34,6 +34,14 @@ def test_public_metadata_does_not_publish_private_machine_details() -> None:
     assert "/" + "Users/" not in public_text
     assert "email =" not in public_text
     assert (
-        'LABEL="dev.agentic-harness.openhands-telegram"'
+        'LABEL="dev.agentic-harness.telegram-connector"'
         in (ROOT / "scripts" / "service.sh").read_text()
     )
+
+
+def test_public_metadata_does_not_name_openhands() -> None:
+    for relative_path in ("README.md", "CONTRIBUTING.md", "pyproject.toml", ".env.example"):
+        text = (ROOT / relative_path).read_text()
+        # ~/.openhands/ is the Agent Server's runtime directory, not a product name.
+        assert "OpenHands" not in text, relative_path
+        assert "openhands-telegram" not in text, relative_path

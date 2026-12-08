@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 def resolve_projects_root(env):
-    configured = env.get("OPENHANDS_TELEGRAM_PROJECTS_ROOT")
+    configured = env.get("AGENTIC_HARNESS_TELEGRAM_PROJECTS_ROOT")
     return Path(configured).expanduser() if configured else Path.home() / "Documents" / "programs"
 
 

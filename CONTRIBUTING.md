@@ -1,12 +1,12 @@
 # Contributing
 
-Thank you for improving OpenHands Telegram.
+Thank you for improving Agentic Harness Telegram Connector.
 
 ## Development setup
 
 ```bash
-git clone https://github.com/nikitosl/openhands-telegram.git
-cd openhands-telegram
+git clone https://github.com/nikitosl/agentic-harness-telegram-connector.git
+cd agentic-harness-telegram-connector
 uv sync --all-groups
 uv run pytest
 ```

@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from openhands_telegram.agent_client import AgentClient, ConversationNotFound
+from agentic_harness_telegram_connector.agent_client import AgentClient, ConversationNotFound
 
 
 def make_client(handler):
