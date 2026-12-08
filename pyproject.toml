@@ -1,7 +1,7 @@
 [project]
-name = "openhands-telegram"
+name = "agentic-harness-telegram-connector"
 version = "0.1.0"
-description = "Control OpenHands agent-server conversations from Telegram forum topics"
+description = "Control Agent Server conversations from Telegram forum topics"
 authors = [
     { name = "Agentic Harness contributors" }
 ]
@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-openhands-telegram = "openhands_telegram:main"
+agentic-harness-telegram-connector = "agentic_harness_telegram_connector:main"
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]
