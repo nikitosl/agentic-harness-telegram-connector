@@ -5,6 +5,7 @@ import pytest
 
 from agentic_harness_telegram_connector.agent_client import ConversationNotFound
 from agentic_harness_telegram_connector.bridge import Bridge, TopicNotFound, error_text, with_receipt
+from agentic_harness_telegram_connector.speech import SpeechUnavailable
 from agentic_harness_telegram_connector.store import Store
 
 
@@ -1221,10 +1222,37 @@ async def test_silent_voice_is_not_sent(env, speech):
     assert tg.sent[-1][1] == "🎤 Не расслышал — повторите или напишите текстом."
 
 
+async def test_voice_reply_answers_the_question_like_text(env, speech):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    replies = []
+
+    async def answer_by_reply(thread_id, reply_to, text):
+        replies.append((thread_id, reply_to, text))
+        return True
+
+    bridge._answer_by_reply = answer_by_reply
+    await bridge.voice(7, b"ogg", "voice.ogg", reply_to=55)
+
+    assert replies == [(7, 55, "Сделай commit и открой pull request")]
+    assert agent.calls == []
+
+
+async def test_long_voice_shows_a_preview_and_sends_the_whole_text(env, speech):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    speech.text = "я" * 5000
+    await bridge.voice(7, b"ogg", "voice.ogg")
+
+    shown = tg.sent[-1][1]
+    assert len(shown) < 4096 and shown.endswith("…")
+    assert agent.calls == [("send", "conv-1", "я" * 5000)]
+
+
 async def test_voice_when_recognition_is_down_says_so(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
-    speech.text = httpx.ConnectError("All connection attempts failed")
+    speech.text = SpeechUnavailable("connect failed")
     await bridge.voice(7, b"ogg", "voice.ogg")
 
     assert agent.calls == []

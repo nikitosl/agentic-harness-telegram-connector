@@ -163,6 +163,15 @@ def thread_of(message):
     return message.message_thread_id if message.is_topic_message else None
 
 
+def voice_filename(message, file_path):
+    """A name whose extension tells Whisper's ffmpeg the codec."""
+    if message.voice:
+        return "voice.ogg"
+    if message.video_note:
+        return "video-note.mp4"
+    return message.audio.file_name or os.path.basename(file_path or "") or "audio"
+
+
 def build_app(cfg):
     liveness = Liveness()
     app = (
@@ -241,15 +250,12 @@ def build_app(cfg):
 
     async def on_voice(update, context, thread_id):
         message = update.effective_message
-        # Whisper's ffmpeg tells the codec by the file extension.
-        if message.voice:
-            media, filename = message.voice, "voice.ogg"
-        elif message.video_note:
-            media, filename = message.video_note, "video-note.mp4"
-        else:
-            media, filename = message.audio, message.audio.file_name or "audio.mp3"
-        file = await media.get_file()
-        await bridge.voice(thread_id, bytes(await file.download_as_bytearray()), filename)
+        reply = message.reply_to_message
+        file = await (message.voice or message.video_note or message.audio).get_file()
+        await bridge.voice(
+            thread_id, bytes(await file.download_as_bytearray()), voice_filename(message, file.file_path),
+            reply_to=reply.message_id if reply else None,
+        )
 
     async def on_command(update, context, thread_id):
         name = update.effective_message.text.split()[0][1:].split("@")[0]
@@ -292,7 +298,8 @@ def build_app(cfg):
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guarded(on_text)))
     app.add_handler(MessageHandler(filters.PHOTO, guarded(on_photo)))
     app.add_handler(MessageHandler(filters.Document.ALL, guarded(on_document)))
-    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, guarded(on_voice)))
+    # Recognising a long voice message takes a while; other messages are handled meanwhile.
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, guarded(on_voice), block=False))
     app.add_handler(
         CallbackQueryHandler(guarded(on_button), pattern=r"^(open|agent|model|effort|do|q|qd|qs|rs|tr):")
     )

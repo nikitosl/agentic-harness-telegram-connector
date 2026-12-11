@@ -11,6 +11,7 @@ import httpx
 from .agent_client import ConversationNotFound
 from .events import agent_text, context_text, find_mockups, format_markdown, render_event, tool_images, user_text
 from .progress import Progress, plural
+from .speech import SpeechUnavailable
 from .questions import answer_text, build_content, group_buttons, parse_groups, render_group
 from .transfer import handoff_request_prompt, transfer_message
 
@@ -43,6 +44,8 @@ QUESTION_CLOSED = "Вопрос уже закрыт."
 QUESTION_ENDINGS = {"decline": "⏭ Пропущено", "cancel": "⊘ Вопрос отменён"}
 VOICE_EMPTY = "🎤 Не расслышал — повторите или напишите текстом."
 VOICE_DOWN = "🎤 Сервер распознавания речи недоступен — напишите текстом."
+# The recognised text shown back stays well inside Telegram's 4096-character message; the agent gets all of it.
+VOICE_PREVIEW_LIMIT = 3000
 SUGGESTIONS_STALE = "Варианты ответа устарели — напишите ответ текстом."
 SERVER_DOWN = "🔴 Agent Server недоступен — сообщения в сессии пока не доходят. Напишу, когда он вернётся."
 SERVER_UP = "🟢 Agent Server снова доступен."
@@ -217,19 +220,20 @@ class Bridge:
         self.store.append_task(thread_id, f"Файл: {path}", self.default_workdir)
         await self.tg.send(thread_id, f"📎 Сохранён: {path} — путь добавлен в задачу.")
 
-    async def voice(self, thread_id, data, filename):
+    async def voice(self, thread_id, data, filename, reply_to=None):
         """Recognise a voice message, show what was heard and handle it as the same text typed."""
         try:
             text = await self.transcribe(data, filename)
-        except (httpx.TransportError, httpx.HTTPStatusError):
+        except SpeechUnavailable:
             log.warning("Speech recognition failed", exc_info=True)
             await self.tg.send(thread_id, VOICE_DOWN)
             return
         if not text.strip():
             await self.tg.send(thread_id, VOICE_EMPTY)
             return
-        await self.tg.send(thread_id, f"🎤 {text}")
-        await self.text(thread_id, text)
+        preview = text if len(text) <= VOICE_PREVIEW_LIMIT else text[:VOICE_PREVIEW_LIMIT] + "…"
+        await self.tg.send(thread_id, f"🎤 {preview}")
+        await self.text(thread_id, text, reply_to=reply_to)
 
     async def _apply_settings_text(self, thread_id, text):
         profiles = await self.agent.list_profiles()
