@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from telegram.error import BadRequest, TimedOut
 
@@ -167,3 +169,49 @@ class Message:
 )
 def test_voice_filename_keeps_the_real_extension(message, file_path, expected):
     assert bot.voice_filename(message, file_path) == expected
+
+
+async def test_voices_in_a_topic_reach_the_agent_in_the_order_sent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from telegram.ext import ExtBot
+
+    from test_bridge import FakeAgent, FakeTelegram
+
+    async def no_reaction(self, *args, **kwargs):
+        pass
+
+    monkeypatch.setattr(ExtBot, "set_message_reaction", no_reaction)
+    app = bot.build_app(make_config(tmp_path))
+    bridge = app.bot_data["bridge"]
+    bridge.agent, bridge.tg = FakeAgent(), FakeTelegram()
+    bridge.store.bind(7, "conv-1")
+
+    async def transcribe(data, filename):
+        # The first, longer message takes longer to recognise.
+        await asyncio.sleep(0.05 if data == b"first" else 0)
+        return data.decode()
+
+    bridge.transcribe = transcribe
+
+    def voice_update(data, message_id):
+        async def download_as_bytearray():
+            return bytearray(data)
+
+        async def get_file():
+            return SimpleNamespace(file_path="voice/file.oga", download_as_bytearray=download_as_bytearray)
+
+        message = SimpleNamespace(
+            message_id=message_id, message_thread_id=7, is_topic_message=True, reply_to_message=None,
+            text=None, effective_attachment=object(), voice=SimpleNamespace(get_file=get_file),
+            video_note=None, audio=None,
+        )
+        return SimpleNamespace(
+            effective_chat=SimpleNamespace(id=-1001234567890), effective_user=SimpleNamespace(id=1),
+            effective_message=message, message=message,
+        )
+
+    voice = next(h for h in app.handlers[0] if "VOICE" in str(getattr(h, "filters", "")))
+    await asyncio.gather(voice.callback(voice_update(b"first", 1), None), voice.callback(voice_update(b"second", 2), None))
+
+    assert bridge.agent.calls == [("send", "conv-1", "first"), ("send", "conv-1", "second")]

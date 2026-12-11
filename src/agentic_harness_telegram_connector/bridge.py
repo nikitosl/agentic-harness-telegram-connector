@@ -140,6 +140,10 @@ class Bridge:
         self.conversations = None
         self.summary = None
         self.background = set()
+        # One incoming message is handled at a time; recognising a voice message runs beside them,
+        # and the voice messages of a topic wait for each other so they reach the agent in order.
+        self.handling = asyncio.Lock()
+        self.voice_turns = {}
         self.transferring = set()
         # Texts the bot itself sent to each conversation: their user-message events
         # are echoes and must not come back to the topic. Other user messages were
@@ -220,10 +224,13 @@ class Bridge:
         self.store.append_task(thread_id, f"Файл: {path}", self.default_workdir)
         await self.tg.send(thread_id, f"📎 Сохранён: {path} — путь добавлен в задачу.")
 
-    async def voice(self, thread_id, data, filename, reply_to=None):
+    def voice_turn(self, thread_id):
+        return self.voice_turns.setdefault(thread_id, asyncio.Lock())
+
+    async def voice(self, thread_id, download, filename, reply_to=None):
         """Recognise a voice message, show what was heard and handle it as the same text typed."""
         try:
-            text = await self.transcribe(data, filename)
+            text = await self.transcribe(await download(), filename)
         except SpeechUnavailable:
             log.warning("Speech recognition failed", exc_info=True)
             await self.tg.send(thread_id, VOICE_DOWN)
@@ -232,8 +239,9 @@ class Bridge:
             await self.tg.send(thread_id, VOICE_EMPTY)
             return
         preview = text if len(text) <= VOICE_PREVIEW_LIMIT else text[:VOICE_PREVIEW_LIMIT] + "…"
-        await self.tg.send(thread_id, f"🎤 {preview}")
-        await self.text(thread_id, text, reply_to=reply_to)
+        async with self.handling:
+            await self.tg.send(thread_id, f"🎤 {preview}")
+            await self.text(thread_id, text, reply_to=reply_to)
 
     async def _apply_settings_text(self, thread_id, text):
         profiles = await self.agent.list_profiles()

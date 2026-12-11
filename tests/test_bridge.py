@@ -1193,10 +1193,14 @@ async def test_attachment_before_start_is_added_to_the_task(env):
     assert store.get(7).task.splitlines() == [f"Файл: {path}" for path, _ in agent.uploads]
 
 
+async def ogg():
+    return b"ogg"
+
+
 async def test_voice_is_recognised_shown_and_sent_to_the_session(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
-    await bridge.voice(7, b"ogg", "voice.ogg")
+    await bridge.voice(7, ogg, "voice.ogg")
 
     assert speech.calls == [(b"ogg", "voice.ogg")]
     assert tg.sent[-1][:2] == (7, "🎤 Сделай commit и открой pull request")
@@ -1206,7 +1210,7 @@ async def test_voice_is_recognised_shown_and_sent_to_the_session(env, speech):
 async def test_voice_before_start_goes_to_the_task_like_text(env, parser):
     bridge, agent, store, tg = env
     await bridge.topic_created(7, "x")
-    await bridge.voice(7, b"ogg", "voice.ogg")
+    await bridge.voice(7, ogg, "voice.ogg")
 
     assert parser.calls[-1][0] == "Сделай commit и открой pull request"
     assert store.get(7).task == "Сделай commit и открой pull request"
@@ -1216,7 +1220,7 @@ async def test_silent_voice_is_not_sent(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
     speech.text = "  "
-    await bridge.voice(7, b"ogg", "voice.ogg")
+    await bridge.voice(7, ogg, "voice.ogg")
 
     assert agent.calls == []
     assert tg.sent[-1][1] == "🎤 Не расслышал — повторите или напишите текстом."
@@ -1232,17 +1236,32 @@ async def test_voice_reply_answers_the_question_like_text(env, speech):
         return True
 
     bridge._answer_by_reply = answer_by_reply
-    await bridge.voice(7, b"ogg", "voice.ogg", reply_to=55)
+    await bridge.voice(7, ogg, "voice.ogg", reply_to=55)
 
     assert replies == [(7, 55, "Сделай commit и открой pull request")]
     assert agent.calls == []
+
+
+async def test_recognised_voice_waits_while_another_message_is_handled(env, speech):
+    # Recognition runs beside other messages, but its text is handled only between them,
+    # so a voice reply and a button press cannot both answer one question.
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    async with bridge.handling:
+        task = asyncio.create_task(bridge.voice(7, ogg, "voice.ogg"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert speech.calls and agent.calls == [] and tg.sent == []
+    await task
+
+    assert agent.calls == [("send", "conv-1", "Сделай commit и открой pull request")]
 
 
 async def test_long_voice_shows_a_preview_and_sends_the_whole_text(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
     speech.text = "я" * 5000
-    await bridge.voice(7, b"ogg", "voice.ogg")
+    await bridge.voice(7, ogg, "voice.ogg")
 
     shown = tg.sent[-1][1]
     assert len(shown) < 4096 and shown.endswith("…")
@@ -1253,7 +1272,7 @@ async def test_voice_when_recognition_is_down_says_so(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
     speech.text = SpeechUnavailable("connect failed")
-    await bridge.voice(7, b"ogg", "voice.ogg")
+    await bridge.voice(7, ogg, "voice.ogg")
 
     assert agent.calls == []
     assert tg.sent[-1][1] == "🎤 Сервер распознавания речи недоступен — напишите текстом."
