@@ -13,6 +13,7 @@ class Config:
     db_path: str
     poll_interval: float
     chrome_path: str
+    whisper_url: str = "http://127.0.0.1:8178/v1"
 
     @classmethod
     def from_env(cls, env):
@@ -32,6 +33,7 @@ class Config:
             db_path=env.get("BOT_DB_PATH", "bot.sqlite3"),
             poll_interval=float(env.get("POLL_INTERVAL", "3")),
             chrome_path=env.get("CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            whisper_url=env.get("WHISPER_URL", "http://127.0.0.1:8178/v1"),
         )
 
     def allows(self, chat_id, user_id):

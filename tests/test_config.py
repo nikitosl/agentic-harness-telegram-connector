@@ -27,6 +27,7 @@ def test_from_env_parses_ids_and_defaults(tmp_path):
     assert cfg.default_workdir == str(Path.home())
     assert cfg.poll_interval == 3.0
     assert cfg.chrome_path == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    assert cfg.whisper_url == "http://127.0.0.1:8178/v1"
 
 
 def test_allows_only_configured_chat_and_users(tmp_path):

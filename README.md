@@ -22,6 +22,9 @@ independent community integration, not an official Telegram project.
   the agent names (`.agent/tasks/*/mockups/*.html`) as a PNG rendered by headless
   Chrome plus the HTML file. Photos sent to a topic reach the agent as images;
   files are saved in the session's folder and the agent gets their path.
+- Recognise voice messages, audio, and video notes with a local
+  OpenAI-compatible speech-to-text server such as whisper.cpp, show the
+  recognised text in the topic, and handle it like the same text typed.
 - Keep a pinned summary of every topic's session and its status in General,
   and say once when the Agent Server goes away and when it is back.
 - Use `/sessions` to attach conversations that do not have a topic yet.
@@ -55,6 +58,9 @@ Telegram only unlinks it; the conversation keeps running in the UI.
 - A running Agent Server (started by Agentic Harness UI)
 - A Telegram group with forum topics enabled
 - `claude` CLI only if free-form session-setting parsing is desired
+- An OpenAI-compatible `/audio/transcriptions` server only for voice messages,
+  for example `whisper-server --inference-path /v1/audio/transcriptions --convert`
+  from whisper.cpp
 
 ## Telegram setup
 
@@ -88,6 +94,7 @@ Agent Server URL. Never commit `.env`.
 | `DEFAULT_WORKDIR` | no | Default workspace; defaults to the current user's home directory |
 | `BOT_DB_PATH` | no | Topic-to-conversation SQLite database; defaults to `bot.sqlite3` |
 | `POLL_INTERVAL` | no | Agent polling interval in seconds; defaults to `3` |
+| `WHISPER_URL` | no | Speech-to-text server base URL; defaults to `http://127.0.0.1:8178/v1` |
 
 The Agent Server key is read from its file and is not stored in `.env`.
 `HTTPS_PROXY` is honored by the Telegram client when present.
