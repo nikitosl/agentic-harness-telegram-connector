@@ -26,6 +26,7 @@ def test_from_env_parses_ids_and_defaults(tmp_path):
     assert cfg.session_api_key == "secret"
     assert cfg.default_workdir == str(Path.home())
     assert cfg.poll_interval == 3.0
+    assert cfg.chrome_path == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
 def test_allows_only_configured_chat_and_users(tmp_path):

@@ -132,3 +132,62 @@ async def test_respond_elicitation_decline_has_no_content():
     await make_client(handler).respond_elicitation("conv-1", "ask-1", "decline")
 
     assert seen["body"] == {"action": "decline"}
+
+
+async def test_messages_carry_images():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "conv-1"})
+
+    client = make_client(handler)
+    await client.send_message("conv-1", "Вот", ["data:image/jpeg;base64,AA=="])
+    await client.create_conversation("Задача", "/work", "p", ["data:image/png;base64,BB=="])
+
+    image = {"type": "image", "image_urls": ["data:image/jpeg;base64,AA=="]}
+    assert bodies[0]["content"] == [{"type": "text", "text": "Вот"}, image]
+    assert bodies[1]["initial_message"]["content"][1] == {"type": "image", "image_urls": ["data:image/png;base64,BB=="]}
+
+
+async def test_user_messages_follow_pages():
+    calls = []
+
+    def handler(request):
+        calls.append(dict(request.url.params))
+        if "page_id" not in request.url.params:
+            return httpx.Response(200, json={"items": [{"id": "m1"}], "next_page_id": "p2"})
+        return httpx.Response(200, json={"items": [{"id": "m2"}], "next_page_id": None})
+
+    messages = await make_client(handler).user_messages("conv-1")
+
+    assert [m["id"] for m in messages] == ["m1", "m2"]
+    assert calls[0]["kind"] == "MessageEvent" and calls[0]["source"] == "user"
+
+
+async def test_agent_handoff_is_none_on_failure():
+    def handler(request):
+        if request.url.path.endswith("/agent_handoff"):
+            return httpx.Response(500)
+        return httpx.Response(200)
+
+    assert await make_client(handler).agent_handoff("conv-1") is None
+
+    def ok(request):
+        return httpx.Response(200, json={"markdown": "## Summary"})
+
+    assert await make_client(ok).agent_handoff("conv-1") == "## Summary"
+
+
+async def test_upload_sends_file_to_path():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.params["path"]
+        seen["body"] = request.content
+        return httpx.Response(200, json={"success": True})
+
+    await make_client(handler).upload("/repo/a.txt", b"data")
+
+    assert seen["path"] == "/repo/a.txt"
+    assert b"data" in seen["body"] and b'name="file"' in seen["body"]

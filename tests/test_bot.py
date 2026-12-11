@@ -2,6 +2,7 @@ import pytest
 from telegram.error import BadRequest, TimedOut
 
 from agentic_harness_telegram_connector import bot
+from agentic_harness_telegram_connector.config import Config
 from agentic_harness_telegram_connector.watchdog import Liveness
 
 
@@ -44,3 +45,86 @@ async def test_deleting_an_already_deleted_topic_is_not_an_error(error):
             raise BadRequest(error)
 
     await bot.TelegramAdapter(FakeBot(), -100).delete_topic(7)
+
+
+def make_config(tmp_path):
+    return Config(
+        bot_token="123:abc", chat_id=-1001234567890, allowed_user_ids=frozenset({1}),
+        agent_server_url="http://agent", session_api_key="k", default_workdir=str(tmp_path),
+        db_path=str(tmp_path / "bot.sqlite3"), poll_interval=3, chrome_path="chrome",
+    )
+
+
+def test_command_menu_has_context_and_transfer_but_no_diff():
+    names = [c.command for c in bot.COMMANDS]
+
+    assert "diff" not in names
+    assert "context" in names and "transfer" in names
+
+
+async def test_shutdown_before_startup_does_not_crash(tmp_path):
+    app = bot.build_app(make_config(tmp_path))
+
+    await app.post_shutdown(app)
+
+
+class RecordingBot:
+    def __init__(self, photo_error=None):
+        self.calls = []
+        self.photo_error = photo_error
+
+    async def send_message(self, chat_id, text, **kwargs):
+        self.calls.append(("send", text, kwargs))
+
+        class Sent:
+            message_id = 5
+
+        return Sent()
+
+    async def send_photo(self, chat_id, photo, **kwargs):
+        if self.photo_error:
+            raise BadRequest(self.photo_error)
+        self.calls.append(("photo", photo, kwargs))
+
+    async def send_document(self, chat_id, document, **kwargs):
+        self.calls.append(("document", document, kwargs))
+
+    async def pin_chat_message(self, chat_id, message_id, **kwargs):
+        self.calls.append(("pin", message_id, kwargs))
+
+
+async def test_entities_are_sent_with_the_text():
+    recorder = RecordingBot()
+    await bot.TelegramAdapter(recorder, -100).send(7, "Готово", entities=[{"type": "bold", "offset": 0, "length": 6}])
+
+    entity = recorder.calls[0][2]["entities"][0]
+    assert (entity.type, entity.offset, entity.length) == ("bold", 0, 6)
+
+
+def test_copy_buttons_put_text_into_the_clipboard():
+    markup = bot.TelegramAdapter._markup([("✏️ Сделай так:", "copy:Сделай так: "), ("Да", "rs:0")])
+
+    copy, reply = (row[0] for row in markup.inline_keyboard)
+    assert copy.copy_text.text == "Сделай так: " and copy.callback_data is None
+    assert reply.callback_data == "rs:0"
+
+
+async def test_photo_telegram_refuses_is_sent_as_a_file():
+    recorder = RecordingBot(photo_error="PHOTO_INVALID_DIMENSIONS")
+    await bot.TelegramAdapter(recorder, -100).send_photo(7, b"png")
+
+    assert recorder.calls[0][0] == "document"
+    assert recorder.calls[0][2]["filename"] == "image.png"
+
+
+async def test_summary_pin_is_silent():
+    recorder = RecordingBot()
+    await bot.TelegramAdapter(recorder, -100).pin(5)
+
+    assert recorder.calls == [("pin", 5, {"disable_notification": True})]
+
+
+def test_topic_link_points_into_the_forum():
+    adapter = bot.TelegramAdapter(RecordingBot(), -1001234567890)
+
+    assert adapter.topic_link(7) == "https://t.me/c/1234567890/7"

@@ -1,3 +1,8 @@
+import logging
+
+log = logging.getLogger(__name__)
+
+
 class ConversationNotFound(Exception):
     """The conversation was deleted on the agent-server."""
 
@@ -6,6 +11,17 @@ def _check(response):
     if response.status_code == 404 and "/api/conversations/" in response.url.path:
         raise ConversationNotFound(response.url.path)
     response.raise_for_status()
+
+
+# The server may build its session summary tool first (as the UI allows for).
+HANDOFF_TIMEOUT = 150
+
+
+def _content(text, images):
+    content = [{"type": "text", "text": text}]
+    if images:
+        content.append({"type": "image", "image_urls": images})
+    return content
 
 
 class AgentClient:
@@ -27,7 +43,7 @@ class AgentClient:
     async def list_profiles(self):
         return await self._get("/api/agent-profiles")
 
-    async def create_conversation(self, text, workdir, profile_id):
+    async def create_conversation(self, text, workdir, profile_id, images=None):
         return await self._post(
             "/api/conversations",
             {
@@ -35,7 +51,7 @@ class AgentClient:
                 "workspace": {"kind": "LocalWorkspace", "working_dir": workdir},
                 "initial_message": {
                     "role": "user",
-                    "content": [{"type": "text", "text": text}],
+                    "content": _content(text, images),
                     "run": True,
                 },
                 "tags": {"clientsource": "telegram", "workspace": workdir},
@@ -46,11 +62,15 @@ class AgentClient:
         response = await self.http.patch(f"/api/conversations/{cid}", json={"title": title[:200]})
         _check(response)
 
-    async def send_message(self, cid, text):
+    async def send_message(self, cid, text, images=None):
         await self._post(
             f"/api/conversations/{cid}/events",
-            {"role": "user", "content": [{"type": "text", "text": text}], "run": True},
+            {"role": "user", "content": _content(text, images), "run": True},
         )
+
+    async def upload(self, path, data):
+        response = await self.http.post("/api/file/upload", params={"path": path}, files={"file": data})
+        _check(response)
 
     async def respond_elicitation(self, cid, request_id, action, content=None):
         body = {"action": action} if content is None else {"action": action, "content": content}
@@ -82,6 +102,14 @@ class AgentClient:
         params = {"sort_order": "TIMESTAMP", "limit": 100}
         if ts:
             params["timestamp__gte"] = ts
+        return await self._all_events(cid, params)
+
+    async def user_messages(self, cid):
+        return await self._all_events(
+            cid, {"kind": "MessageEvent", "source": "user", "sort_order": "TIMESTAMP", "limit": 100}
+        )
+
+    async def _all_events(self, cid, params):
         events = []
         while True:
             page = await self._get(f"/api/conversations/{cid}/events/search", **params)
@@ -96,8 +124,13 @@ class AgentClient:
         )
         return page["items"][0]["timestamp"] if page["items"] else None
 
-    async def git_changes(self, path):
-        return await self._get("/api/git/changes", path=path)
-
-    async def git_diff(self, path):
-        return await self._get("/api/git/diff", path=path)
+    async def agent_handoff(self, cid):
+        """The server's summary of the session for another agent, or None when it has none."""
+        try:
+            response = await self.http.get(f"/api/conversations/{cid}/agent_handoff", timeout=HANDOFF_TIMEOUT)
+            _check(response)
+            markdown = response.json().get("markdown")
+        except Exception:
+            log.warning("No session summary for %s", cid, exc_info=True)
+            return None
+        return markdown if isinstance(markdown, str) and markdown.strip() else None

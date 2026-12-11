@@ -12,6 +12,7 @@ class Config:
     default_workdir: str
     db_path: str
     poll_interval: float
+    chrome_path: str
 
     @classmethod
     def from_env(cls, env):
@@ -30,6 +31,7 @@ class Config:
             default_workdir=env.get("DEFAULT_WORKDIR", str(Path.home())),
             db_path=env.get("BOT_DB_PATH", "bot.sqlite3"),
             poll_interval=float(env.get("POLL_INTERVAL", "3")),
+            chrome_path=env.get("CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         )
 
     def allows(self, chat_id, user_id):

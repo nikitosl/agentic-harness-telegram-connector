@@ -1,8 +1,10 @@
+import asyncio
+
 import httpx
 import pytest
 
 from agentic_harness_telegram_connector.agent_client import ConversationNotFound
-from agentic_harness_telegram_connector.bridge import Bridge, TopicNotFound, with_receipt
+from agentic_harness_telegram_connector.bridge import Bridge, TopicNotFound, error_text, with_receipt
 from agentic_harness_telegram_connector.store import Store
 
 
@@ -11,10 +13,12 @@ class FakeAgent:
         self.calls = []
         self.conversations = []
         self.events = {}
-        self.changes = []
-        self.diffs = {}
         self.deleted = set()
         self.closed_questions = set()
+        self.down = False
+        self.user_events = {}
+        self.handoff = None
+        self.uploads = []
 
     async def list_profiles(self):
         return {
@@ -28,17 +32,19 @@ class FakeAgent:
     async def switch_effort(self, cid, effort):
         self.calls.append(("effort", cid, effort))
 
-    async def create_conversation(self, text, workdir, profile_id):
-        self.calls.append(("create", text, workdir, profile_id))
+    async def create_conversation(self, text, workdir, profile_id, images=None):
+        self.calls.append(("create", text, workdir, profile_id) + ((images,) if images else ()))
         return {"id": "conv-new"}
 
     async def set_title(self, cid, title):
         self.calls.append(("title", cid, title))
 
-    async def send_message(self, cid, text):
+    async def send_message(self, cid, text, images=None):
+        if self.down:
+            raise httpx.ConnectError("All connection attempts failed")
         if cid in self.deleted:
             raise ConversationNotFound(cid)
-        self.calls.append(("send", cid, text))
+        self.calls.append(("send", cid, text) + ((images,) if images else ()))
 
     async def pause(self, cid):
         self.calls.append(("pause", cid))
@@ -56,6 +62,8 @@ class FakeAgent:
         self.calls.append(("run", cid))
 
     async def list_conversations(self):
+        if self.down:
+            raise httpx.ConnectError("All connection attempts failed")
         return self.conversations
 
     async def get_conversation(self, cid):
@@ -72,11 +80,14 @@ class FakeAgent:
     async def last_event_ts(self, cid):
         return "2026-12-03T09:00:00"
 
-    async def git_changes(self, path):
-        return self.changes
+    async def user_messages(self, cid):
+        return self.user_events.get(cid, [])
 
-    async def git_diff(self, path):
-        return self.diffs[path]
+    async def agent_handoff(self, cid):
+        return self.handoff
+
+    async def upload(self, path, data):
+        self.uploads.append((path, data))
 
 
 class FakeTelegram:
@@ -87,16 +98,36 @@ class FakeTelegram:
         self.gone = set()
         self.typed = []
         self.edits = {}
+        self.edit_count = 0
+        self.entities = {}
         self.deleted_topics = []
+        self.photos = []
+        self.buttons = {}
+        self.pinned = []
 
-    async def send(self, thread_id, text, buttons=None):
+    async def send(self, thread_id, text, buttons=None, entities=None):
         if thread_id in self.gone:
             raise TopicNotFound(thread_id)
         self.sent.append((thread_id, text, buttons))
+        self.entities[1000 + len(self.sent)] = entities
         return 1000 + len(self.sent)
 
-    async def edit(self, message_id, text, buttons=None):
+    async def edit(self, message_id, text, buttons=None, entities=None):
         self.edits[message_id] = (text, buttons)
+        self.entities[message_id] = entities
+        self.edit_count += 1
+
+    async def set_buttons(self, message_id, buttons):
+        self.buttons[message_id] = buttons
+
+    async def send_photo(self, thread_id, data):
+        self.photos.append((thread_id, data))
+
+    async def pin(self, message_id):
+        self.pinned.append(message_id)
+
+    def topic_link(self, thread_id):
+        return f"https://t.me/c/1/{thread_id}"
 
     async def delete_topic(self, thread_id):
         self.deleted_topics.append(thread_id)
@@ -143,11 +174,41 @@ def parser():
     return FakeParser()
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
 @pytest.fixture
-def env(tmp_path, parser):
+def clock():
+    return FakeClock()
+
+
+@pytest.fixture
+def rendered():
+    return []
+
+
+@pytest.fixture
+def env(tmp_path, parser, clock, rendered):
     agent, tg = FakeAgent(), FakeTelegram()
     store = Store(tmp_path / "bot.sqlite3")
-    return Bridge(agent, store, tg, default_workdir="/home", parse=parser.parse), agent, store, tg
+
+    async def render(path):
+        rendered.append(path)
+        return b"png"
+
+    async def no_sleep(seconds):
+        pass
+
+    bridge = Bridge(
+        agent, store, tg, default_workdir="/home", parse=parser.parse,
+        render=render, clock=clock, sleep=no_sleep,
+    )
+    return bridge, agent, store, tg
 
 
 async def test_new_topic_asks_for_task(env):
@@ -320,7 +381,7 @@ async def test_poll_forwards_new_events_and_moves_cursor(env):
     agent.events["conv-1"] = [
         {"kind": "MessageEvent", "source": "agent", "timestamp": "2026-12-03T10:00:00",
          "llm_message": {"content": [{"type": "text", "text": "старое"}]}},
-        {"kind": "ACPToolCallEvent", "source": "agent", "timestamp": "2026-12-03T10:00:01"},
+        {"kind": "SystemPromptEvent", "source": "agent", "timestamp": "2026-12-03T10:00:01"},
         {"kind": "MessageEvent", "source": "agent", "timestamp": "2026-12-03T10:00:02",
          "llm_message": {"content": [{"type": "text", "text": "x" * 5000}]}},
     ]
@@ -329,23 +390,6 @@ async def test_poll_forwards_new_events_and_moves_cursor(env):
     assert [t for t, _, _ in tg.sent] == [7, 7]
     assert "старое" not in "".join(text for _, text, _ in tg.sent)
     assert store.get(7).last_ts == "2026-12-03T10:00:02"
-
-
-async def test_diff_sends_text_or_file(env):
-    bridge, agent, store, tg = env
-    store.bind(7, "conv-1")
-    agent.conversations = [{"id": "conv-1", "workspace": {"working_dir": "/repo"}}]
-    await bridge.command(7, "diff")
-    assert "Изменений нет" in tg.sent[-1][1]
-
-    agent.changes = [{"status": "UPDATED", "path": "a.txt"}]
-    agent.diffs["/repo/a.txt"] = {"original": "one\n", "modified": "one\ntwo\n"}
-    await bridge.command(7, "diff")
-    assert "+two" in tg.sent[-1][1]
-
-    agent.diffs["/repo/a.txt"] = {"original": "", "modified": "line\n" * 2000}
-    await bridge.command(7, "diff")
-    assert tg.files[-1][:2] == (7, "changes.diff")
 
 
 async def test_relative_workdir_resolves_against_default(tmp_path):
@@ -817,3 +861,371 @@ async def test_start_task_is_not_echoed(env):
     await bridge.poll_once()
 
     assert len(tg.sent) == sent_before
+
+
+# --- Helpers for agent events -------------------------------------------------
+
+def step(call_id, title, status, ts, content=None):
+    return {"kind": "ACPToolCallEvent", "source": "agent", "tool_call_id": call_id, "title": title,
+            "status": status, "timestamp": ts, "content": content or []}
+
+
+def agent_says(text, ts):
+    return {"kind": "MessageEvent", "source": "agent", "timestamp": ts,
+            "llm_message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def status(value, ts):
+    return {"kind": "ConversationStateUpdateEvent", "source": "environment", "key": "execution_status",
+            "value": value, "timestamp": ts}
+
+
+def suggestions(value, ts):
+    return {"kind": "ConversationStateUpdateEvent", "source": "environment", "key": "reply_suggestions",
+            "value": value, "timestamp": ts}
+
+
+async def poll_with(bridge, agent, *events):
+    agent.events["conv-1"] = list(events)
+    await bridge.poll_once()
+
+
+def texts(tg):
+    return [text for _, text, _ in tg.sent]
+
+
+# --- Live progress -------------------------------------------------------------
+
+async def test_steps_of_a_turn_share_one_message(env, clock):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "running"}]
+    await poll_with(
+        bridge, agent,
+        step("a", "Read api.py", "pending", "2026-12-03T10:00:01"),
+        step("a", "Read api.py", "completed", "2026-12-03T10:00:02"),
+        step("b", "pytest tests/", "pending", "2026-12-03T10:00:03"),
+    )
+
+    assert len(tg.sent) == 1
+    thread, text, _ = tg.sent[0]
+    assert thread == 7
+    assert text.startswith("⏳ Работает · 2 шага · сейчас: pytest tests/")
+    assert "✓ Read api.py" in text and "⏳ pytest tests/" in text
+    assert any(e["type"] == "expandable_blockquote" for e in tg.entities[1001])
+
+    clock.now += 60
+    await poll_with(bridge, agent, step("c", "Edit api.py", "pending", "2026-12-03T10:00:04"))
+
+    assert len(tg.sent) == 1
+    assert tg.edits[1001][0].startswith("⏳ Работает · 3 шага · сейчас: Edit api.py")
+
+
+async def test_progress_edits_are_throttled(env, clock):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "running"}]
+    await poll_with(bridge, agent, step("a", "one", "pending", "2026-12-03T10:00:01"))
+    clock.now += 1
+    await poll_with(bridge, agent, step("b", "two", "pending", "2026-12-03T10:00:02"))
+    assert tg.edit_count == 0
+
+    clock.now += 10
+    await poll_with(bridge, agent)
+    assert tg.edit_count == 1
+    assert "2 шага" in tg.edits[1001][0]
+
+
+async def test_turn_end_closes_progress_and_says_whose_turn(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await poll_with(
+        bridge, agent,
+        step("a", "one", "completed", "2026-12-03T10:00:00"),
+        agent_says("**Готово**", "2026-12-03T10:00:30"),
+        step("b", "two", "completed", "2026-12-03T10:01:00"),
+        step("c", "three", "failed", "2026-12-03T10:04:00"),
+        status("finished", "2026-12-03T10:04:01"),
+    )
+
+    assert [text.split("\n")[0] for text in texts(tg)] == ["✓ 1 шаг", "🤖 Готово", "✅ 2 шага · 3 мин",
+                                                          "✅ Готово — ждёт вас"]
+    assert "✗ three" in texts(tg)[2]
+    assert {"type": "bold", "offset": 3, "length": 6} in tg.entities[1002]  # 🤖 is two UTF-16 units
+
+
+async def test_agent_plan_is_shown_in_progress(env, clock):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    plan = {"kind": "ACPPlanEvent", "source": "agent", "timestamp": "2026-12-03T10:00:00", "entries": [
+        {"content": "Найти запрос", "status": "completed", "priority": "high"},
+        {"content": "Добавить индексы", "status": "in_progress", "priority": "high"},
+        {"content": "Прогнать тесты", "status": "pending", "priority": "high"},
+    ]}
+    await poll_with(bridge, agent, plan, step("a", "one", "pending", "2026-12-03T10:00:01"))
+
+    text = tg.sent[0][1]
+    assert "☑ Найти запрос\n▶ Добавить индексы\n◻ Прогнать тесты" in text
+
+
+async def test_pause_and_confirmation_are_announced(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await poll_with(bridge, agent, status("paused", "2026-12-03T10:00:00"),
+                    status("waiting_for_confirmation", "2026-12-03T10:00:01"))
+
+    assert texts(tg) == ["⏸ На паузе", "🙋 Ждёт подтверждения"]
+
+
+# --- Images and mockups --------------------------------------------------------
+
+async def test_step_images_are_sent_as_photos(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    image = {"type": "content", "content": {"type": "image", "data": "aGVsbG8=", "mime_type": "image/png"}}
+    await poll_with(bridge, agent, step("a", "screenshot", "completed", "2026-12-03T10:00:00", [image]))
+
+    assert tg.photos == [(7, b"hello")]
+
+
+async def test_mentioned_mockup_is_sent_as_png_and_html(env, tmp_path, rendered):
+    bridge, agent, store, tg = env
+    mockup = tmp_path / ".agent" / "tasks" / "report" / "mockups" / "screen.html"
+    mockup.parent.mkdir(parents=True)
+    mockup.write_text("<html></html>")
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "idle", "workspace": {"working_dir": str(tmp_path)}}]
+    say = "Макет: `.agent/tasks/report/mockups/screen.html`, ещё `.agent/tasks/report/mockups/nope.html`"
+    await poll_with(bridge, agent, agent_says(say, "2026-12-03T10:00:00"))
+    await poll_with(bridge, agent, agent_says(say, "2026-12-03T10:00:01"))
+
+    assert rendered == [str(mockup)]
+    assert tg.photos == [(7, b"png")]
+    assert tg.files == [(7, "screen.html", b"<html></html>")]
+
+
+# --- Reply suggestions ---------------------------------------------------------
+
+REPLIES = [{"text": "Выкатывай", "send": True}, {"text": "Сначала покажи diff", "send": True},
+           {"text": "Сделай так: ", "send": False}]
+
+
+async def test_reply_suggestions_become_buttons_under_last_agent_message(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await poll_with(bridge, agent, agent_says("Выкатить?", "2026-12-03T10:00:00"),
+                    status("finished", "2026-12-03T10:00:01"), suggestions(REPLIES, "2026-12-03T10:00:02"))
+
+    assert tg.buttons[1001] == [("Выкатывай", "rs:0"), ("Сначала покажи diff", "rs:1"),
+                                ("✏️ Сделай так:", "copy:Сделай так: ")]
+
+    await bridge.callback(7, "rs:1")
+
+    assert agent.calls == [("send", "conv-1", "Сначала покажи diff")]
+    assert tg.buttons[1001] is None
+    assert tg.sent[-1][1] == "↩️ Сначала покажи diff"
+
+    await bridge.callback(7, "rs:0")
+    assert len(agent.calls) == 1
+    assert "устарели" in tg.sent[-1][1]
+
+
+async def test_typed_reply_removes_suggestion_buttons(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await poll_with(bridge, agent, agent_says("Выкатить?", "2026-12-03T10:00:00"),
+                    suggestions(REPLIES, "2026-12-03T10:00:01"))
+    await bridge.text(7, "Нет")
+
+    assert tg.buttons[1001] is None
+
+
+async def test_suggestions_without_agent_message_get_their_own(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await poll_with(bridge, agent, suggestions(REPLIES[:1], "2026-12-03T10:00:00"))
+
+    assert tg.sent[-1] == (7, "Варианты ответа:", [("Выкатывай", "rs:0")])
+
+
+# --- General: session summary and server availability --------------------------
+
+async def poll_and_summarize(bridge):
+    await bridge.poll_once()
+    await bridge.update_summary()
+
+
+async def test_pinned_summary_lists_topic_sessions_and_updates_on_change(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1", title="Парсеры")
+    store.bind(8, "conv-2", title="Отчёт")
+    agent.conversations = [
+        {"id": "conv-1", "title": "Парсеры", "execution_status": "finished", "tags": {}},
+        {"id": "conv-2", "title": "Отчёт", "execution_status": "running", "tags": {}},
+        {"id": "conv-3", "title": "Без темы", "execution_status": "idle", "tags": {}},
+    ]
+    await poll_and_summarize(bridge)
+
+    general = [(mid, text) for mid, (thread, text, _) in enumerate(tg.sent, start=1001) if thread is None]
+    assert len(general) == 1
+    summary_id, text = general[0]
+    assert tg.pinned == [summary_id]
+    assert "🟡 Парсеры — ждёт вас" in text and "🟢 Отчёт — работает" in text
+    assert "Без темы" not in text and "1 сессия без темы" in text
+    links = [e["url"] for e in tg.entities[summary_id] if e["type"] == "text_link"]
+    assert links == ["https://t.me/c/1/7", "https://t.me/c/1/8"]
+
+    await poll_and_summarize(bridge)
+    assert summary_id not in tg.edits
+
+    agent.conversations[1]["execution_status"] = "paused"
+    await poll_and_summarize(bridge)
+    assert "⏸ Отчёт — на паузе" in tg.edits[summary_id][0]
+    assert len([t for t, _, _ in tg.sent if t is None]) == 1
+
+
+async def test_unreachable_server_is_reported_once_each_way(env, caplog):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.down = True
+    await bridge.poll_once()
+    await bridge.poll_once()
+
+    assert [text for thread, text, _ in tg.sent if thread is None] == [
+        "🔴 Agent Server недоступен — сообщения в сессии пока не доходят. Напишу, когда он вернётся."
+    ]
+    assert len([r for r in caplog.records if "unreachable" in r.getMessage()]) == 1
+    assert not any(r.exc_info for r in caplog.records)
+
+    agent.down = False
+    await bridge.poll_once()
+    await bridge.poll_once()
+    assert [text for thread, text, _ in tg.sent if thread is None][1:] == ["🟢 Agent Server снова доступен."]
+    assert len([text for thread, text, _ in tg.sent if "снова доступен" in text]) == 1
+
+
+def test_errors_are_explained_in_plain_words():
+    request = httpx.Request("POST", "http://agent/api")
+    down = httpx.ConnectError("All connection attempts failed", request=request)
+    assert error_text(down) == "⚠️ Не отправлено: Agent Server недоступен. Повторите, когда он вернётся."
+    failed = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(500, request=request))
+    assert error_text(failed) == "⚠️ Agent Server ответил ошибкой 500."
+    assert error_text(ValueError("bad")) == "⚠️ ValueError: bad"
+
+
+# --- Attachments ---------------------------------------------------------------
+
+async def test_photo_goes_to_the_agent_as_an_image(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await bridge.photo(7, b"hello", "Вот так сейчас")
+
+    assert agent.calls == [("send", "conv-1", "Вот так сейчас", ["data:image/jpeg;base64,aGVsbG8="])]
+
+
+async def test_file_is_uploaded_to_the_session_folder(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "idle", "workspace": {"working_dir": "/repo"}}]
+    await bridge.file(7, "отчёт 1.pdf", b"%PDF", "Посмотри")
+
+    assert agent.uploads == [("/repo/отчёт_1.pdf", b"%PDF")]
+    assert agent.calls == [("send", "conv-1", "Посмотри\n\nФайлы: /repo/отчёт_1.pdf")]
+
+
+async def test_attachment_before_start_is_added_to_the_task(env):
+    bridge, agent, store, tg = env
+    await bridge.topic_created(7, "x")
+    await bridge.file(7, "a.txt", b"data", None)
+    await bridge.photo(7, b"img", None)
+
+    assert [path for path, _ in agent.uploads][0] == "/home/a.txt"
+    assert agent.uploads[1][0].startswith("/home/photo-") and agent.uploads[1][0].endswith(".jpg")
+    assert store.get(7).task.splitlines() == [f"Файл: {path}" for path, _ in agent.uploads]
+
+
+async def test_voice_is_not_supported(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await bridge.voice(7)
+
+    assert agent.calls == []
+    assert tg.sent[-1][1] == "🎤 Голосовые пока не поддерживаются — напишите текстом."
+
+
+async def test_new_topic_does_not_promise_voice(env):
+    bridge, agent, store, tg = env
+    await bridge.topic_created(7, "x")
+
+    assert "голос" not in tg.sent[-1][1]
+
+
+# --- /context --------------------------------------------------------------------
+
+async def test_context_command_shows_session_usage(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "current_model_id": "opus", "current_effort": "high", "stats": None}]
+    await bridge.command(7, "context")
+
+    assert "opus" in tg.sent[-1][1] and "high" in tg.sent[-1][1]
+
+
+# --- /transfer -------------------------------------------------------------------
+
+TRANSFER_CONV = {
+    "id": "conv-1", "title": "Парсеры", "execution_status": "idle",
+    "workspace": {"working_dir": "/repo"},
+    "launched_agent_profile": {"agent_profile_id": "profile-1"},
+}
+
+
+async def test_transfer_offers_other_agents(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [TRANSFER_CONV]
+    await bridge.command(7, "transfer")
+
+    assert tg.sent[-1] == (7, "Кому передать задачу? Сейчас: claude-code", [("codex", "tr:profile-2")])
+
+
+async def test_transfer_moves_the_task_to_a_new_session(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1", title="Парсеры")
+    agent.conversations = [TRANSFER_CONV]
+    agent.user_events["conv-1"] = [
+        {"kind": "MessageEvent", "source": "user", "timestamp": "2026-12-03T10:00:00",
+         "llm_message": {"content": [{"type": "text", "text": "Ускорь списки"},
+                                     {"type": "image", "image_urls": ["data:image/png;base64,AA=="]}]}},
+    ]
+    agent.events["conv-1"] = [agent_says("Handoff: .agent/tasks/x/handoff.md", "2026-12-03T10:05:00")]
+    agent.handoff = "## Summary\nтесты"
+    await bridge.callback(7, "tr:profile-2")
+    await asyncio.gather(*bridge.background)
+
+    request = agent.calls[0]
+    assert request[:2] == ("send", "conv-1") and "codex" in request[2] and "handoff.md" in request[2]
+    create = next(c for c in agent.calls if c[0] == "create")
+    _, text, workdir, profile, images = create
+    assert (workdir, profile, images) == ("/repo", "profile-2", ["data:image/png;base64,AA=="])
+    for expected in ('"Парсеры" (claude-code → codex)', "Handoff: .agent/tasks/x/handoff.md",
+                     "## Summary\nтесты", "Ускорь списки", "[Attached: image 1]"):
+        assert expected in text
+    assert agent.calls.index(("pause", "conv-1")) > agent.calls.index(create)
+    assert ("title", "conv-new", "Парсеры") in agent.calls
+    assert store.get(7).conversation_id == "conv-new"
+    assert store.by_conversation("conv-1") is None
+    assert "🔁 Передаю codex" in texts(tg)[0]
+    assert texts(tg)[-1].startswith("🚀 Задача передана codex")
+
+
+async def test_transfer_goes_on_without_a_handoff_reply(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{**TRANSFER_CONV, "execution_status": "running"}]
+    await bridge.callback(7, "tr:profile-2")
+    await asyncio.gather(*bridge.background)
+
+    create = next(c for c in agent.calls if c[0] == "create")
+    assert "did not confirm a handoff update" in create[1]
+    assert store.get(7).conversation_id == "conv-new"
