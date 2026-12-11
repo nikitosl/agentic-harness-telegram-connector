@@ -3,16 +3,18 @@ import logging
 import os
 
 import httpx
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
 from .agent_client import AgentClient
-from .bridge import Bridge, TopicNotFound, with_receipt
+from .bridge import Bridge, TopicNotFound, error_text, with_receipt
 from .config import Config
 from . import settings_parser
+from .limits import load_limits
+from .render import render_html
 from .store import Store
 from .watchdog import Liveness, watch
 
@@ -36,7 +38,8 @@ COMMANDS = [
     BotCommand("pause", "Пауза"),
     BotCommand("interrupt", "Прервать текущий шаг"),
     BotCommand("run", "Продолжить"),
-    BotCommand("diff", "Изменения в рабочей папке"),
+    BotCommand("context", "Модель, контекст и лимиты агента"),
+    BotCommand("transfer", "Передать задачу другому агенту"),
 ]
 
 
@@ -72,27 +75,66 @@ class TelegramAdapter:
             return None
         # A (label, data) pair is a row of its own; a list of pairs is one row.
         rows = [item if isinstance(item, list) else [item] for item in buttons]
-        return InlineKeyboardMarkup(
-            [[InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in rows]
-        )
+        return InlineKeyboardMarkup([[TelegramAdapter._button(label, data) for label, data in row] for row in rows])
 
-    async def send(self, thread_id, text, buttons=None):
+    @staticmethod
+    def _button(label, data):
+        # "copy:<text>" puts the text into the clipboard to finish and send by hand.
+        if data.startswith("copy:"):
+            return InlineKeyboardButton(label, copy_text=CopyTextButton(data.removeprefix("copy:")))
+        return InlineKeyboardButton(label, callback_data=data)
+
+    @staticmethod
+    def _entities(entities):
+        return [MessageEntity(**entity) for entity in entities] if entities else None
+
+    async def send(self, thread_id, text, buttons=None, entities=None):
         try:
             message = await self.bot.send_message(
-                self.chat_id, text, message_thread_id=thread_id, reply_markup=self._markup(buttons)
+                self.chat_id, text, message_thread_id=thread_id, reply_markup=self._markup(buttons),
+                entities=self._entities(entities),
             )
         except BadRequest as exc:
             _raise_if_topic_gone(exc, thread_id)
         return message.message_id
 
-    async def edit(self, message_id, text, buttons=None):
+    async def edit(self, message_id, text, buttons=None, entities=None):
         try:
             await self.bot.edit_message_text(
-                text, chat_id=self.chat_id, message_id=message_id, reply_markup=self._markup(buttons)
+                text, chat_id=self.chat_id, message_id=message_id, reply_markup=self._markup(buttons),
+                entities=self._entities(entities),
             )
         except BadRequest as exc:
             if "not modified" not in str(exc).lower():
                 raise
+
+    async def set_buttons(self, message_id, buttons):
+        try:
+            await self.bot.edit_message_reply_markup(
+                chat_id=self.chat_id, message_id=message_id, reply_markup=self._markup(buttons)
+            )
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
+
+    async def send_photo(self, thread_id, data):
+        try:
+            await self.bot.send_photo(self.chat_id, data, message_thread_id=thread_id)
+            return
+        except BadRequest as exc:
+            if "thread not found" in str(exc).lower():
+                raise TopicNotFound(thread_id) from exc
+        # Too large or too long for a photo (a full-page screenshot): a file keeps it whole.
+        try:
+            await self.bot.send_document(self.chat_id, data, filename="image.png", message_thread_id=thread_id)
+        except BadRequest as exc:
+            _raise_if_topic_gone(exc, thread_id)
+
+    async def pin(self, message_id):
+        await self.bot.pin_chat_message(self.chat_id, message_id, disable_notification=True)
+
+    def topic_link(self, thread_id):
+        return f"https://t.me/c/{str(self.chat_id).removeprefix('-100')}/{thread_id}"
 
     async def delete_topic(self, thread_id):
         try:
@@ -132,9 +174,12 @@ def build_app(cfg):
         base_url=cfg.agent_server_url, headers={"X-Session-API-Key": cfg.session_api_key}, timeout=30
     )
     tg = TelegramAdapter(app.bot, cfg.chat_id)
+    async def render(path):
+        return await render_html(path, cfg.chrome_path)
+
     bridge = Bridge(
         AgentClient(http), Store(cfg.db_path), tg, cfg.default_workdir,
-        parse=settings_parser.parse,
+        parse=settings_parser.parse, render=render, load_limits=load_limits,
     )
 
     def guarded(handler):
@@ -153,15 +198,18 @@ def build_app(cfg):
                 await handler(update, context, thread_id)
 
             try:
-                if update.message and update.message.text:
+                if update.message and (update.message.text or update.message.effective_attachment):
                     await with_receipt(react, action)
                 else:
                     await action()
             except TopicNotFound:
                 bridge.store.forget(thread_id)
+            except httpx.TransportError as exc:
+                log.warning("Agent Server is unreachable: %s", exc)
+                await tg.send(thread_id, error_text(exc))
             except Exception as exc:
                 log.exception("Handler failed")
-                await tg.send(thread_id, f"⚠️ {type(exc).__name__}: {exc}")
+                await tg.send(thread_id, error_text(exc))
 
         return wrapper
 
@@ -176,6 +224,20 @@ def build_app(cfg):
         reply = message.reply_to_message
         await bridge.text(thread_id, message.text, reply_to=reply.message_id if reply else None)
 
+    async def on_photo(update, context, thread_id):
+        message = update.effective_message
+        file = await message.photo[-1].get_file()
+        await bridge.photo(thread_id, bytes(await file.download_as_bytearray()), message.caption)
+
+    async def on_document(update, context, thread_id):
+        message = update.effective_message
+        file = await message.document.get_file()
+        data = bytes(await file.download_as_bytearray())
+        await bridge.file(thread_id, message.document.file_name or "file", data, message.caption)
+
+    async def on_voice(update, context, thread_id):
+        await bridge.voice(thread_id)
+
     async def on_command(update, context, thread_id):
         name = update.effective_message.text.split()[0][1:].split("@")[0]
         await bridge.command(thread_id, name, " ".join(context.args))
@@ -183,12 +245,13 @@ def build_app(cfg):
     async def on_button(update, context, thread_id):
         query = update.callback_query
         await query.answer()
-        await bridge.callback(thread_id, query.data)
+        await bridge.callback(thread_id, query.data, message_id=query.message and query.message.message_id)
 
     async def poll_forever():
         while True:
             try:
                 await bridge.poll_once()
+                await bridge.update_summary()
             except Exception:
                 log.exception("Polling agent-server failed")
             await asyncio.sleep(cfg.poll_interval)
@@ -201,8 +264,10 @@ def build_app(cfg):
         )
 
     async def post_shutdown(application):
-        application.bot_data["poller"].cancel()
-        application.bot_data["watchdog"].cancel()
+        # Missing when startup failed before post_init ran.
+        for name in ("poller", "watchdog"):
+            if name in application.bot_data:
+                application.bot_data[name].cancel()
         await http.aclose()
 
     app.post_init = post_init
@@ -211,7 +276,12 @@ def build_app(cfg):
     app.add_handler(MessageHandler(filters.StatusUpdate.FORUM_TOPIC_CLOSED, guarded(on_topic_closed)))
     app.add_handler(CommandHandler([c.command for c in COMMANDS], guarded(on_command)))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guarded(on_text)))
-    app.add_handler(CallbackQueryHandler(guarded(on_button), pattern=r"^(open|agent|model|effort|do|q|qd|qs):"))
+    app.add_handler(MessageHandler(filters.PHOTO, guarded(on_photo)))
+    app.add_handler(MessageHandler(filters.Document.ALL, guarded(on_document)))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, guarded(on_voice)))
+    app.add_handler(
+        CallbackQueryHandler(guarded(on_button), pattern=r"^(open|agent|model|effort|do|q|qd|qs|rs|tr):")
+    )
     return app
 
 
