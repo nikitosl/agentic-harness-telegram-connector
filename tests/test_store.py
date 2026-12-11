@@ -100,3 +100,12 @@ def test_questions_survive_restart(tmp_path):
     assert store.question_by_message(8, 1001) is None
     store.update_question(qid, status="decline")
     assert store.get_question(qid).status == "decline"
+
+
+def test_meta_values_survive_restart(tmp_path):
+    store = Store(tmp_path / "bot.sqlite3")
+    assert store.get_meta("summary_message_id") is None
+    store.set_meta("summary_message_id", "42")
+    store.close()
+
+    assert Store(tmp_path / "bot.sqlite3").get_meta("summary_message_id") == "42"

@@ -13,10 +13,21 @@ independent community integration, not an official Telegram project.
 - Create a conversation from a new Telegram topic and configure its workspace,
   agent, title, and task before starting it.
 - Forward later topic messages to the linked conversation and mirror Canvas
-  messages and agent replies back to Telegram.
+  messages and agent replies back to Telegram, with Markdown rendered as
+  Telegram formatting.
+- Show the agent's steps and plan as one live message per stretch of work, and
+  say when the agent is done, paused, or waiting for a confirmation.
+- Offer the UI's reply suggestions as buttons under the agent's last message.
+- Send screenshots and other images from agent steps as photos, and a mockup
+  the agent names (`.agent/tasks/*/mockups/*.html`) as a PNG rendered by headless
+  Chrome plus the HTML file. Photos sent to a topic reach the agent as images;
+  files are saved in the session's folder and the agent gets their path.
+- Keep a pinned summary of every topic's session and its status in General,
+  and say once when the Agent Server goes away and when it is back.
 - Use `/sessions` to attach conversations that do not have a topic yet.
-- Control a session with `/pause`, `/interrupt`, `/run`, `/diff`, `/model`, and
-  `/effort`.
+- Control a session with `/pause`, `/interrupt`, `/run`, `/model`, and
+  `/effort`; see its model, context use, and spend with `/context`; move the
+  task to another agent with `/transfer`, as the UI does.
 - Answer Claude Code `AskUserQuestion` and Codex `request_user_input` prompts
   through inline buttons when the Agent Server `acp_questions` experiment is
   enabled.
@@ -50,7 +61,8 @@ Telegram only unlinks it; the conversation keeps running in the UI.
 1. Create a bot with [@BotFather](https://t.me/BotFather).
 2. Run `/setprivacy` for the bot and choose **Disable**.
 3. Create a private group, enable topics, and add the bot.
-4. Make the bot an administrator with permission to manage topics.
+4. Make the bot an administrator with permission to manage topics and pin
+   messages.
 5. Run `/setjoingroups` for the bot and choose **Disable**.
 
 ## Install
@@ -117,8 +129,8 @@ uv run pytest
 
 For a manual smoke test, start the bot, run `/sessions` in the General topic,
 attach a session, and confirm that messages flow in both directions. Then create
-a new topic, select a workspace, start a short task, and verify `/diff`, `/pause`,
-and `/run`.
+a new topic, select a workspace, start a short task, and verify `/context`,
+`/pause`, and `/run`.
 
 ## License
 

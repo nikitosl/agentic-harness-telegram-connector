@@ -70,6 +70,7 @@ class Store:
                 status TEXT DEFAULT 'open'
             )"""
         )
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self.db.commit()
 
     def close(self):
@@ -122,6 +123,13 @@ class Store:
 
     def forget(self, thread_id):
         self._write("DELETE FROM topics WHERE thread_id = ?", (thread_id,))
+
+    def get_meta(self, key):
+        row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key, value):
+        self._write("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
     def set_last_ts(self, thread_id, last_ts):
         self._write("UPDATE topics SET last_ts = ? WHERE thread_id = ?", (last_ts, thread_id))
