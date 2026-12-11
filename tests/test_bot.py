@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from telegram.error import BadRequest, TimedOut
 
@@ -137,3 +139,79 @@ async def test_photo_to_a_deleted_topic_reports_the_topic_gone():
     with pytest.raises(TopicNotFound):
         await bot.TelegramAdapter(recorder, -100).send_photo(7, b"png")
     assert recorder.calls == []
+
+
+def test_voice_does_not_hold_up_other_messages_while_it_is_recognised(tmp_path):
+    app = bot.build_app(make_config(tmp_path))
+
+    voice = next(h for h in app.handlers[0] if getattr(h, "filters", None) and "VOICE" in str(h.filters))
+    assert voice.block is False
+
+
+class Media:
+    def __init__(self, file_name=None):
+        self.file_name = file_name
+
+
+class Message:
+    def __init__(self, voice=None, video_note=None, audio=None):
+        self.voice, self.video_note, self.audio = voice, video_note, audio
+
+
+@pytest.mark.parametrize(
+    "message, file_path, expected",
+    [
+        (Message(voice=Media()), "voice/file_1.oga", "voice.ogg"),
+        (Message(video_note=Media()), "video_notes/file_2.mp4", "video-note.mp4"),
+        (Message(audio=Media("talk.m4a")), "music/file_3.m4a", "talk.m4a"),
+        (Message(audio=Media()), "music/file_4.ogg", "file_4.ogg"),
+    ],
+)
+def test_voice_filename_keeps_the_real_extension(message, file_path, expected):
+    assert bot.voice_filename(message, file_path) == expected
+
+
+async def test_voices_in_a_topic_reach_the_agent_in_the_order_sent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from telegram.ext import ExtBot
+
+    from test_bridge import FakeAgent, FakeTelegram
+
+    async def no_reaction(self, *args, **kwargs):
+        pass
+
+    monkeypatch.setattr(ExtBot, "set_message_reaction", no_reaction)
+    app = bot.build_app(make_config(tmp_path))
+    bridge = app.bot_data["bridge"]
+    bridge.agent, bridge.tg = FakeAgent(), FakeTelegram()
+    bridge.store.bind(7, "conv-1")
+
+    async def transcribe(data, filename):
+        # The first, longer message takes longer to recognise.
+        await asyncio.sleep(0.05 if data == b"first" else 0)
+        return data.decode()
+
+    bridge.transcribe = transcribe
+
+    def voice_update(data, message_id):
+        async def download_as_bytearray():
+            return bytearray(data)
+
+        async def get_file():
+            return SimpleNamespace(file_path="voice/file.oga", download_as_bytearray=download_as_bytearray)
+
+        message = SimpleNamespace(
+            message_id=message_id, message_thread_id=7, is_topic_message=True, reply_to_message=None,
+            text=None, effective_attachment=object(), voice=SimpleNamespace(get_file=get_file),
+            video_note=None, audio=None,
+        )
+        return SimpleNamespace(
+            effective_chat=SimpleNamespace(id=-1001234567890), effective_user=SimpleNamespace(id=1),
+            effective_message=message, message=message,
+        )
+
+    voice = next(h for h in app.handlers[0] if "VOICE" in str(getattr(h, "filters", "")))
+    await asyncio.gather(voice.callback(voice_update(b"first", 1), None), voice.callback(voice_update(b"second", 2), None))
+
+    assert bridge.agent.calls == [("send", "conv-1", "first"), ("send", "conv-1", "second")]

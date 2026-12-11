@@ -15,6 +15,7 @@ from .config import Config
 from . import settings_parser
 from .limits import load_limits
 from .render import render_html
+from .speech import transcribe
 from .store import Store
 from .watchdog import Liveness, watch
 
@@ -162,6 +163,15 @@ def thread_of(message):
     return message.message_thread_id if message.is_topic_message else None
 
 
+def voice_filename(message, file_path):
+    """A name whose extension tells Whisper's ffmpeg the codec."""
+    if message.voice:
+        return "voice.ogg"
+    if message.video_note:
+        return "video-note.mp4"
+    return message.audio.file_name or os.path.basename(file_path or "") or "audio"
+
+
 def build_app(cfg):
     liveness = Liveness()
     app = (
@@ -173,6 +183,8 @@ def build_app(cfg):
     http = httpx.AsyncClient(
         base_url=cfg.agent_server_url, headers={"X-Session-API-Key": cfg.session_api_key}, timeout=30
     )
+    # A long voice message takes Whisper a while to recognise.
+    speech_http = httpx.AsyncClient(timeout=300)
     tg = TelegramAdapter(app.bot, cfg.chat_id)
     async def render(path):
         return await render_html(path, cfg.chrome_path)
@@ -180,9 +192,15 @@ def build_app(cfg):
     bridge = Bridge(
         AgentClient(http), Store(cfg.db_path), tg, cfg.default_workdir,
         parse=settings_parser.parse, render=render, load_limits=load_limits,
+        transcribe=lambda data, filename: transcribe(speech_http, cfg.whisper_url, data, filename),
     )
 
-    def guarded(handler):
+    app.bot_data["bridge"] = bridge
+
+    def guarded(handler, beside_others=False):
+        """Check the sender, mark the message and report failures; handle one message at a time,
+        or, `beside_others`, run alongside them in the order of the topic's own such messages."""
+
         async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat, user = update.effective_chat, update.effective_user
             if not cfg.allows(chat and chat.id, user and user.id):
@@ -197,11 +215,13 @@ def build_app(cfg):
             async def action():
                 await handler(update, context, thread_id)
 
+            lock = bridge.voice_turn(thread_id) if beside_others else bridge.handling
             try:
-                if update.message and (update.message.text or update.message.effective_attachment):
-                    await with_receipt(react, action)
-                else:
-                    await action()
+                async with lock:
+                    if update.message and (update.message.text or update.message.effective_attachment):
+                        await with_receipt(react, action)
+                    else:
+                        await action()
             except TopicNotFound:
                 bridge.store.forget(thread_id)
             except httpx.TransportError as exc:
@@ -236,7 +256,16 @@ def build_app(cfg):
         await bridge.file(thread_id, message.document.file_name or "file", data, message.caption)
 
     async def on_voice(update, context, thread_id):
-        await bridge.voice(thread_id)
+        message = update.effective_message
+        reply = message.reply_to_message
+        file = await (message.voice or message.video_note or message.audio).get_file()
+
+        async def download():
+            return bytes(await file.download_as_bytearray())
+
+        await bridge.voice(
+            thread_id, download, voice_filename(message, file.file_path), reply_to=reply.message_id if reply else None
+        )
 
     async def on_command(update, context, thread_id):
         name = update.effective_message.text.split()[0][1:].split("@")[0]
@@ -269,6 +298,7 @@ def build_app(cfg):
             if name in application.bot_data:
                 application.bot_data[name].cancel()
         await http.aclose()
+        await speech_http.aclose()
 
     app.post_init = post_init
     app.post_shutdown = post_shutdown
@@ -278,7 +308,8 @@ def build_app(cfg):
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guarded(on_text)))
     app.add_handler(MessageHandler(filters.PHOTO, guarded(on_photo)))
     app.add_handler(MessageHandler(filters.Document.ALL, guarded(on_document)))
-    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, guarded(on_voice)))
+    # Recognising a long voice message takes a while; other messages are handled meanwhile.
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, guarded(on_voice, beside_others=True), block=False))
     app.add_handler(
         CallbackQueryHandler(guarded(on_button), pattern=r"^(open|agent|model|effort|do|q|qd|qs|rs|tr):")
     )

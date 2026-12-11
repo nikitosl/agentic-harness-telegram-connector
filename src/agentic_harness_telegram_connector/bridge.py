@@ -11,6 +11,7 @@ import httpx
 from .agent_client import ConversationNotFound
 from .events import agent_text, context_text, find_mockups, format_markdown, render_event, tool_images, user_text
 from .progress import Progress, plural
+from .speech import SpeechUnavailable
 from .questions import answer_text, build_content, group_buttons, parse_groups, render_group
 from .transfer import handoff_request_prompt, transfer_message
 
@@ -41,7 +42,10 @@ CALLBACK_DATA_LIMIT = 64
 STATUS_ICONS = {"running": "🟢", "idle": "⚪️", "paused": "⏸", "finished": "✅", "error": "❌", "stuck": "⚠️"}
 QUESTION_CLOSED = "Вопрос уже закрыт."
 QUESTION_ENDINGS = {"decline": "⏭ Пропущено", "cancel": "⊘ Вопрос отменён"}
-VOICE_UNSUPPORTED = "🎤 Голосовые пока не поддерживаются — напишите текстом."
+VOICE_EMPTY = "🎤 Не расслышал — повторите или напишите текстом."
+VOICE_DOWN = "🎤 Сервер распознавания речи недоступен — напишите текстом."
+# The recognised text shown back stays well inside Telegram's 4096-character message; the agent gets all of it.
+VOICE_PREVIEW_LIMIT = 3000
 SUGGESTIONS_STALE = "Варианты ответа устарели — напишите ответ текстом."
 SERVER_DOWN = "🔴 Agent Server недоступен — сообщения в сессии пока не доходят. Напишу, когда он вернётся."
 SERVER_UP = "🟢 Agent Server снова доступен."
@@ -111,7 +115,7 @@ class Bridge:
 
     def __init__(
         self, agent, store, tg, default_workdir, parse=None, render=None, clock=time.monotonic, sleep=asyncio.sleep,
-        load_limits=None,
+        load_limits=None, transcribe=None,
     ):
         self.agent = agent
         self.store = store
@@ -122,6 +126,7 @@ class Bridge:
         self.clock = clock
         self.sleep = sleep
         self.load_limits = load_limits
+        self.transcribe = transcribe
         self.limits = {}
         self.limits_at = None
         # Per topic, kept in memory: the progress message of the current stretch of steps, the agent's
@@ -135,6 +140,10 @@ class Bridge:
         self.conversations = None
         self.summary = None
         self.background = set()
+        # One incoming message is handled at a time; recognising a voice message runs beside them,
+        # and the voice messages of a topic wait for each other so they reach the agent in order.
+        self.handling = asyncio.Lock()
+        self.voice_turns = {}
         self.transferring = set()
         # Texts the bot itself sent to each conversation: their user-message events
         # are echoes and must not come back to the topic. Other user messages were
@@ -215,8 +224,24 @@ class Bridge:
         self.store.append_task(thread_id, f"Файл: {path}", self.default_workdir)
         await self.tg.send(thread_id, f"📎 Сохранён: {path} — путь добавлен в задачу.")
 
-    async def voice(self, thread_id):
-        await self.tg.send(thread_id, VOICE_UNSUPPORTED)
+    def voice_turn(self, thread_id):
+        return self.voice_turns.setdefault(thread_id, asyncio.Lock())
+
+    async def voice(self, thread_id, download, filename, reply_to=None):
+        """Recognise a voice message, show what was heard and handle it as the same text typed."""
+        try:
+            text = await self.transcribe(await download(), filename)
+        except SpeechUnavailable:
+            log.warning("Speech recognition failed", exc_info=True)
+            await self.tg.send(thread_id, VOICE_DOWN)
+            return
+        if not text.strip():
+            await self.tg.send(thread_id, VOICE_EMPTY)
+            return
+        preview = text if len(text) <= VOICE_PREVIEW_LIMIT else text[:VOICE_PREVIEW_LIMIT] + "…"
+        async with self.handling:
+            await self.tg.send(thread_id, f"🎤 {preview}")
+            await self.text(thread_id, text, reply_to=reply_to)
 
     async def _apply_settings_text(self, thread_id, text):
         profiles = await self.agent.list_profiles()
