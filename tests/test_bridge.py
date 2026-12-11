@@ -220,8 +220,27 @@ def limit_loads():
     return LimitLoads()
 
 
+class FakeSpeech:
+    """Recognises every voice message as `text`, or raises `text` when it is an exception."""
+
+    def __init__(self):
+        self.text = "Сделай commit и открой pull request"
+        self.calls = []
+
+    async def transcribe(self, data, filename):
+        self.calls.append((data, filename))
+        if isinstance(self.text, Exception):
+            raise self.text
+        return self.text
+
+
 @pytest.fixture
-def env(tmp_path, parser, clock, rendered, limit_loads):
+def speech():
+    return FakeSpeech()
+
+
+@pytest.fixture
+def env(tmp_path, parser, clock, rendered, limit_loads, speech):
     agent, tg = FakeAgent(), FakeTelegram()
     store = Store(tmp_path / "bot.sqlite3")
 
@@ -235,6 +254,7 @@ def env(tmp_path, parser, clock, rendered, limit_loads):
     bridge = Bridge(
         agent, store, tg, default_workdir="/home", parse=parser.parse,
         render=render, clock=clock, sleep=no_sleep, load_limits=limit_loads,
+        transcribe=speech.transcribe,
     )
     return bridge, agent, store, tg
 
@@ -1172,13 +1192,43 @@ async def test_attachment_before_start_is_added_to_the_task(env):
     assert store.get(7).task.splitlines() == [f"Файл: {path}" for path, _ in agent.uploads]
 
 
-async def test_voice_is_not_supported(env):
+async def test_voice_is_recognised_shown_and_sent_to_the_session(env, speech):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
-    await bridge.voice(7)
+    await bridge.voice(7, b"ogg", "voice.ogg")
+
+    assert speech.calls == [(b"ogg", "voice.ogg")]
+    assert tg.sent[-1][:2] == (7, "🎤 Сделай commit и открой pull request")
+    assert agent.calls == [("send", "conv-1", "Сделай commit и открой pull request")]
+
+
+async def test_voice_before_start_goes_to_the_task_like_text(env, parser):
+    bridge, agent, store, tg = env
+    await bridge.topic_created(7, "x")
+    await bridge.voice(7, b"ogg", "voice.ogg")
+
+    assert parser.calls[-1][0] == "Сделай commit и открой pull request"
+    assert store.get(7).task == "Сделай commit и открой pull request"
+
+
+async def test_silent_voice_is_not_sent(env, speech):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    speech.text = "  "
+    await bridge.voice(7, b"ogg", "voice.ogg")
 
     assert agent.calls == []
-    assert tg.sent[-1][1] == "🎤 Голосовые пока не поддерживаются — напишите текстом."
+    assert tg.sent[-1][1] == "🎤 Не расслышал — повторите или напишите текстом."
+
+
+async def test_voice_when_recognition_is_down_says_so(env, speech):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    speech.text = httpx.ConnectError("All connection attempts failed")
+    await bridge.voice(7, b"ogg", "voice.ogg")
+
+    assert agent.calls == []
+    assert tg.sent[-1][1] == "🎤 Сервер распознавания речи недоступен — напишите текстом."
 
 
 async def test_new_topic_does_not_promise_voice(env):

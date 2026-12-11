@@ -41,7 +41,8 @@ CALLBACK_DATA_LIMIT = 64
 STATUS_ICONS = {"running": "🟢", "idle": "⚪️", "paused": "⏸", "finished": "✅", "error": "❌", "stuck": "⚠️"}
 QUESTION_CLOSED = "Вопрос уже закрыт."
 QUESTION_ENDINGS = {"decline": "⏭ Пропущено", "cancel": "⊘ Вопрос отменён"}
-VOICE_UNSUPPORTED = "🎤 Голосовые пока не поддерживаются — напишите текстом."
+VOICE_EMPTY = "🎤 Не расслышал — повторите или напишите текстом."
+VOICE_DOWN = "🎤 Сервер распознавания речи недоступен — напишите текстом."
 SUGGESTIONS_STALE = "Варианты ответа устарели — напишите ответ текстом."
 SERVER_DOWN = "🔴 Agent Server недоступен — сообщения в сессии пока не доходят. Напишу, когда он вернётся."
 SERVER_UP = "🟢 Agent Server снова доступен."
@@ -111,7 +112,7 @@ class Bridge:
 
     def __init__(
         self, agent, store, tg, default_workdir, parse=None, render=None, clock=time.monotonic, sleep=asyncio.sleep,
-        load_limits=None,
+        load_limits=None, transcribe=None,
     ):
         self.agent = agent
         self.store = store
@@ -122,6 +123,7 @@ class Bridge:
         self.clock = clock
         self.sleep = sleep
         self.load_limits = load_limits
+        self.transcribe = transcribe
         self.limits = {}
         self.limits_at = None
         # Per topic, kept in memory: the progress message of the current stretch of steps, the agent's
@@ -215,8 +217,19 @@ class Bridge:
         self.store.append_task(thread_id, f"Файл: {path}", self.default_workdir)
         await self.tg.send(thread_id, f"📎 Сохранён: {path} — путь добавлен в задачу.")
 
-    async def voice(self, thread_id):
-        await self.tg.send(thread_id, VOICE_UNSUPPORTED)
+    async def voice(self, thread_id, data, filename):
+        """Recognise a voice message, show what was heard and handle it as the same text typed."""
+        try:
+            text = await self.transcribe(data, filename)
+        except (httpx.TransportError, httpx.HTTPStatusError):
+            log.warning("Speech recognition failed", exc_info=True)
+            await self.tg.send(thread_id, VOICE_DOWN)
+            return
+        if not text.strip():
+            await self.tg.send(thread_id, VOICE_EMPTY)
+            return
+        await self.tg.send(thread_id, f"🎤 {text}")
+        await self.text(thread_id, text)
 
     async def _apply_settings_text(self, thread_id, text):
         profiles = await self.agent.list_profiles()

@@ -15,6 +15,7 @@ from .config import Config
 from . import settings_parser
 from .limits import load_limits
 from .render import render_html
+from .speech import transcribe
 from .store import Store
 from .watchdog import Liveness, watch
 
@@ -173,6 +174,8 @@ def build_app(cfg):
     http = httpx.AsyncClient(
         base_url=cfg.agent_server_url, headers={"X-Session-API-Key": cfg.session_api_key}, timeout=30
     )
+    # A long voice message takes Whisper a while to recognise.
+    speech_http = httpx.AsyncClient(timeout=300)
     tg = TelegramAdapter(app.bot, cfg.chat_id)
     async def render(path):
         return await render_html(path, cfg.chrome_path)
@@ -180,6 +183,7 @@ def build_app(cfg):
     bridge = Bridge(
         AgentClient(http), Store(cfg.db_path), tg, cfg.default_workdir,
         parse=settings_parser.parse, render=render, load_limits=load_limits,
+        transcribe=lambda data, filename: transcribe(speech_http, cfg.whisper_url, data, filename),
     )
 
     def guarded(handler):
@@ -236,7 +240,16 @@ def build_app(cfg):
         await bridge.file(thread_id, message.document.file_name or "file", data, message.caption)
 
     async def on_voice(update, context, thread_id):
-        await bridge.voice(thread_id)
+        message = update.effective_message
+        # Whisper's ffmpeg tells the codec by the file extension.
+        if message.voice:
+            media, filename = message.voice, "voice.ogg"
+        elif message.video_note:
+            media, filename = message.video_note, "video-note.mp4"
+        else:
+            media, filename = message.audio, message.audio.file_name or "audio.mp3"
+        file = await media.get_file()
+        await bridge.voice(thread_id, bytes(await file.download_as_bytearray()), filename)
 
     async def on_command(update, context, thread_id):
         name = update.effective_message.text.split()[0][1:].split("@")[0]
@@ -269,6 +282,7 @@ def build_app(cfg):
             if name in application.bot_data:
                 application.bot_data[name].cancel()
         await http.aclose()
+        await speech_http.aclose()
 
     app.post_init = post_init
     app.post_shutdown = post_shutdown
