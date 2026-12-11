@@ -63,6 +63,12 @@ HANDOFF_WAIT_SECONDS = 180
 HANDOFF_POLL_SECONDS = 2
 BUSY_STATUSES = {"running", "waiting_for_confirmation"}
 COPY_TEXT_LIMIT = 256
+# Claude's usage endpoint refuses after a few quick calls, so limits are re-read at most this often.
+LIMITS_MAX_AGE = 300
+# Failures that pass by themselves: the last known numbers stay meaningful.
+TRANSIENT_LIMIT_ERRORS = {"rate_limited", "network", "http_error"}
+# Which sign-in's limits apply to a session, by its agent server.
+LIMIT_PROVIDERS = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
 
 
 class TopicNotFound(Exception):
@@ -104,7 +110,8 @@ class Bridge:
     """Telegram-agnostic logic: one forum topic is one agent-server conversation."""
 
     def __init__(
-        self, agent, store, tg, default_workdir, parse=None, render=None, clock=time.monotonic, sleep=asyncio.sleep
+        self, agent, store, tg, default_workdir, parse=None, render=None, clock=time.monotonic, sleep=asyncio.sleep,
+        load_limits=None,
     ):
         self.agent = agent
         self.store = store
@@ -114,6 +121,9 @@ class Bridge:
         self.render = render
         self.clock = clock
         self.sleep = sleep
+        self.load_limits = load_limits
+        self.limits = {}
+        self.limits_at = None
         # Per topic, kept in memory: the progress message of the current stretch of steps, the agent's
         # plan, its last message, and the reply buttons on show (message id and the replies' texts).
         self.progress = {}
@@ -309,7 +319,10 @@ class Bridge:
             return
         cid = topic.conversation_id
         if name == "context":
-            await self.tg.send(thread_id, context_text(await self.agent.get_conversation(cid)))
+            conv = await self.agent.get_conversation(cid)
+            provider = LIMIT_PROVIDERS.get((conv.get("tags") or {}).get("acpserver"))
+            limits = (await self._limits()).get(provider) if provider else None
+            await self.tg.send(thread_id, context_text(conv, limits, now=time.time() * 1000))
         elif name == "transfer":
             await self._transfer_picker(thread_id, cid)
         elif name in ("pause", "interrupt", "run"):
@@ -665,6 +678,17 @@ class Bridge:
     # Moving the task to another agent, as the UI does: the old agent refreshes its handoff, a new
     # session starts with the handoff, a summary and every user message, the old one is paused, and
     # the topic follows the new session.
+
+    async def _limits(self):
+        """Limits by provider, re-read when older than LIMITS_MAX_AGE; a transient failure keeps the last numbers."""
+        if self.load_limits is not None and (self.limits_at is None or self.clock() - self.limits_at >= LIMITS_MAX_AGE):
+            self.limits_at = self.clock()
+            for provider in await self.load_limits():
+                known = self.limits.get(provider["id"])
+                if provider.get("error") in TRANSIENT_LIMIT_ERRORS and known and known.get("windows"):
+                    continue
+                self.limits[provider["id"]] = provider
+        return self.limits
 
     async def _transfer_picker(self, thread_id, cid):
         conv = await self.agent.get_conversation(cid)

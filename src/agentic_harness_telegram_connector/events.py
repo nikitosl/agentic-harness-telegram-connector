@@ -83,25 +83,63 @@ def _amount(n):
     return str(n)
 
 
-def context_text(conv):
-    """What /context shows: model, effort, how full the context window is, and the session's spend."""
-    usages = [m for m in ((conv.get("stats") or {}).get("usage_to_metrics") or {}).values()]
+PROVIDER_NAMES = {"claude": ("Claude", "Claude Code"), "codex": ("Codex", "Codex"), "opencode": ("OpenCode", "OpenCode")}
+PLAN_NAMES = ["enterprise", "business", "team", "max", "pro", "plus", "bifrost"]
+LIMIT_ERRORS = {
+    "not_signed_in": "войдите в {app}",
+    "expired": "вход истёк — откройте {app}",
+    "rate_limited": "сервис лимитов просит подождать, попробуйте позже",
+    "no_key": "в настройках {app} нет ключа",
+}
+WINDOW_NAMES = {"five_hour": "5 часов", "weekly_all_models": "Неделя", "weekly": "Неделя",
+                "requests": "Запросы", "tokens": "Токены"}
+
+
+def _span(seconds):
+    for size, unit in ((86400, "дн"), (3600, "ч"), (60, "мин")):
+        if seconds >= size:
+            return f"{round(seconds / size)} {unit}"
+    return f"{max(seconds, 0)} с"
+
+
+def _plan(raw):
+    words = re.split(r"[_\s-]+", (raw or "").lower())
+    plan = next((name for name in PLAN_NAMES if name in words), None)
+    return plan.capitalize() if plan else None
+
+
+def limits_text(limits, now):
+    """The session agent's subscription limits: percent used and time to reset per window."""
+    if not limits:
+        return "Лимиты: агент сессии неизвестен"
+    name, app = PROVIDER_NAMES.get(limits["id"], (limits["id"], limits["id"]))
+    if limits.get("error"):
+        reason = LIMIT_ERRORS.get(limits["error"], "недоступны").format(app=app)
+        return f"Лимиты {name}: {reason}"
+    plan = _plan(limits.get("plan"))
+    lines = [f"Лимиты {name}{f' ({plan})' if plan else ''}:"]
+    for window in limits.get("windows") or []:
+        label = WINDOW_NAMES.get(window["kind"], window["kind"])
+        if window.get("period"):
+            label += f" за {_span(window['period'])}"
+        reset = _span(round((window["resetsAt"] - now) / 1000))
+        lines.append(f"{label}: {round(window['usedPercent'])}% · сброс через {reset}")
+    if len(lines) == 1:
+        lines.append("нет данных")
+    return "\n".join(lines)
+
+
+def context_text(conv, limits, now):
+    """What /context shows: model, effort, how full the context window is, and the agent's limits."""
+    usages = list(((conv.get("stats") or {}).get("usage_to_metrics") or {}).values())
     lines = [
         "📊 Контекст",
         f"Модель: {conv.get('current_model_id') or '—'} · effort: {conv.get('current_effort') or '—'}",
     ]
-    if not usages:
-        return "\n".join([*lines, "Расход: нет данных"])
     tokens = [m.get("accumulated_token_usage") or {} for m in usages]
-    used = max(t.get("per_turn_token") or 0 for t in tokens)
-    window = max(t.get("context_window") or 0 for t in tokens)
+    window = max((t.get("context_window") or 0 for t in tokens), default=0)
     if window:
+        used = max(t.get("per_turn_token") or 0 for t in tokens)
         lines.append(f"Контекст: {_amount(used)} из {_amount(window)} ({round(100 * used / window)}%)")
-    total = sum(
-        t.get(key) or 0
-        for t in tokens
-        for key in ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_write_tokens")
-    )
-    cost = sum(m.get("accumulated_cost") or 0 for m in usages)
-    lines.append(f"Расход сессии: ${cost:.2f} · {_amount(total)} токенов")
+    lines.append(limits_text(limits, now))
     return "\n".join(lines)

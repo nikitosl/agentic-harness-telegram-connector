@@ -101,27 +101,42 @@ def test_mockup_paths_are_found_in_agent_text():
     assert find_mockups(text) == [".agent/tasks/report/mockups/screen.html", "/work/.agent/tasks/x/mockups/b.htm"]
 
 
-def test_context_text_shows_model_effort_context_and_spend():
+NOW = 1_765_000_000_000  # epoch ms
+
+
+def test_context_text_shows_model_effort_context_and_agent_limits():
     conv = {
         "current_model_id": "opus",
         "current_effort": "medium",
         "stats": {"usage_to_metrics": {"acp-managed": {
             "accumulated_cost": 33.92,
-            "accumulated_token_usage": {
-                "prompt_tokens": 500, "completion_tokens": 138_000, "cache_read_tokens": 63_000_000,
-                "cache_write_tokens": 400_000, "context_window": 1_000_000, "per_turn_token": 29_721,
-            },
+            "accumulated_token_usage": {"context_window": 1_000_000, "per_turn_token": 29_721},
         }}},
     }
-    text = context_text(conv)
+    limits = {"id": "claude", "plan": "team", "error": None, "windows": [
+        {"kind": "five_hour", "usedPercent": 18.4, "resetsAt": NOW + 2 * 3600_000},
+        {"kind": "weekly_all_models", "usedPercent": 48, "resetsAt": NOW + 3 * 86400_000},
+    ]}
+    text = context_text(conv, limits, now=NOW)
 
     assert "opus" in text and "medium" in text
     assert "29.7k из 1M (3%)" in text
-    assert "$33.92" in text
-    assert "63.5M" in text
+    assert "$" not in text
+    assert "Лимиты Claude (Team):" in text
+    assert "5 часов: 18% · сброс через 2 ч" in text
+    assert "Неделя: 48% · сброс через 3 дн" in text
 
 
-def test_context_text_without_stats():
-    text = context_text({"current_model_id": None, "stats": None})
+def test_context_text_explains_missing_limits():
+    conv = {"current_model_id": None, "stats": None}
 
-    assert "нет данных" in text
+    assert "Лимиты Codex: войдите в Codex" in context_text(conv, {"id": "codex", "error": "not_signed_in"}, now=NOW)
+    assert "Лимиты: агент сессии неизвестен" in context_text(conv, None, now=NOW)
+
+
+def test_rate_limits_show_their_period():
+    limits = {"id": "opencode", "plan": "bifrost", "error": None, "windows": [
+        {"kind": "requests", "usedPercent": 0, "resetsAt": NOW + 60_000, "period": 3600},
+    ]}
+
+    assert "Запросы за 1 ч: 0% · сброс через 1 мин" in context_text({}, limits, now=NOW)

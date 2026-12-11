@@ -13,6 +13,7 @@ from .agent_client import AgentClient
 from .bridge import Bridge, TopicNotFound, error_text, with_receipt
 from .config import Config
 from . import settings_parser
+from .limits import load_limits
 from .render import render_html
 from .store import Store
 from .watchdog import Liveness, watch
@@ -37,7 +38,7 @@ COMMANDS = [
     BotCommand("pause", "Пауза"),
     BotCommand("interrupt", "Прервать текущий шаг"),
     BotCommand("run", "Продолжить"),
-    BotCommand("context", "Модель, контекст и расход сессии"),
+    BotCommand("context", "Модель, контекст и лимиты агента"),
     BotCommand("transfer", "Передать задачу другому агенту"),
 ]
 
@@ -172,7 +173,7 @@ def build_app(cfg):
 
     bridge = Bridge(
         AgentClient(http), Store(cfg.db_path), tg, cfg.default_workdir,
-        parse=settings_parser.parse, render=render,
+        parse=settings_parser.parse, render=render, load_limits=load_limits,
     )
 
     def guarded(handler):

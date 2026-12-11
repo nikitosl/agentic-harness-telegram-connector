@@ -192,8 +192,30 @@ def rendered():
     return []
 
 
+class LimitLoads(list):
+    """Each call of the limits loader; returns `next` (the providers) every time."""
+
+    def __init__(self):
+        super().__init__()
+        self.next = [
+            {"id": "claude", "plan": "team", "error": None,
+             "windows": [{"kind": "five_hour", "usedPercent": 18, "resetsAt": 4_000_000_000_000}]},
+            {"id": "codex", "plan": "pro", "error": None,
+             "windows": [{"kind": "weekly", "usedPercent": 6, "resetsAt": 4_000_000_000_000}]},
+        ]
+
+    async def __call__(self):
+        self.append(True)
+        return self.next
+
+
 @pytest.fixture
-def env(tmp_path, parser, clock, rendered):
+def limit_loads():
+    return LimitLoads()
+
+
+@pytest.fixture
+def env(tmp_path, parser, clock, rendered, limit_loads):
     agent, tg = FakeAgent(), FakeTelegram()
     store = Store(tmp_path / "bot.sqlite3")
 
@@ -206,7 +228,7 @@ def env(tmp_path, parser, clock, rendered):
 
     bridge = Bridge(
         agent, store, tg, default_workdir="/home", parse=parser.parse,
-        render=render, clock=clock, sleep=no_sleep,
+        render=render, clock=clock, sleep=no_sleep, load_limits=limit_loads,
     )
     return bridge, agent, store, tg
 
@@ -1162,13 +1184,31 @@ async def test_new_topic_does_not_promise_voice(env):
 
 # --- /context --------------------------------------------------------------------
 
-async def test_context_command_shows_session_usage(env):
+async def test_context_command_shows_limits_of_the_session_agent(env, limit_loads):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1")
-    agent.conversations = [{"id": "conv-1", "current_model_id": "opus", "current_effort": "high", "stats": None}]
+    agent.conversations = [{"id": "conv-1", "current_model_id": "gpt-5", "current_effort": "high", "stats": None,
+                            "tags": {"acpserver": "codex"}}]
     await bridge.command(7, "context")
 
-    assert "opus" in tg.sent[-1][1] and "high" in tg.sent[-1][1]
+    text = tg.sent[-1][1]
+    assert "gpt-5" in text and "high" in text
+    assert "Лимиты Codex" in text and "Неделя: 6%" in text and "Claude" not in text
+
+
+async def test_limits_are_cached_and_survive_a_transient_failure(env, limit_loads, clock):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "tags": {"acpserver": "codex"}}]
+    await bridge.command(7, "context")
+    await bridge.command(7, "context")
+    assert len(limit_loads) == 1
+
+    clock.now += 600
+    limit_loads.next = [{"id": "codex", "error": "rate_limited"}]
+    await bridge.command(7, "context")
+    assert len(limit_loads) == 2
+    assert "Неделя: 6%" in tg.sent[-1][1]
 
 
 # --- /transfer -------------------------------------------------------------------
