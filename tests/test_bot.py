@@ -128,3 +128,12 @@ def test_topic_link_points_into_the_forum():
     adapter = bot.TelegramAdapter(RecordingBot(), -1001234567890)
 
     assert adapter.topic_link(7) == "https://t.me/c/1234567890/7"
+
+
+async def test_photo_to_a_deleted_topic_reports_the_topic_gone():
+    from agentic_harness_telegram_connector.bridge import TopicNotFound
+
+    recorder = RecordingBot(photo_error="Message thread not found")
+    with pytest.raises(TopicNotFound):
+        await bot.TelegramAdapter(recorder, -100).send_photo(7, b"png")
+    assert recorder.calls == []

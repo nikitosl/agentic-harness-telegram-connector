@@ -120,9 +120,15 @@ class TelegramAdapter:
     async def send_photo(self, thread_id, data):
         try:
             await self.bot.send_photo(self.chat_id, data, message_thread_id=thread_id)
-        except BadRequest:
-            # Too large or too long for a photo (a full-page screenshot): a file keeps it whole.
+            return
+        except BadRequest as exc:
+            if "thread not found" in str(exc).lower():
+                raise TopicNotFound(thread_id) from exc
+        # Too large or too long for a photo (a full-page screenshot): a file keeps it whole.
+        try:
             await self.bot.send_document(self.chat_id, data, filename="image.png", message_thread_id=thread_id)
+        except BadRequest as exc:
+            _raise_if_topic_gone(exc, thread_id)
 
     async def pin(self, message_id):
         await self.bot.pin_chat_message(self.chat_id, message_id, disable_notification=True)
@@ -239,7 +245,7 @@ def build_app(cfg):
     async def on_button(update, context, thread_id):
         query = update.callback_query
         await query.answer()
-        await bridge.callback(thread_id, query.data)
+        await bridge.callback(thread_id, query.data, message_id=query.message and query.message.message_id)
 
     async def poll_forever():
         while True:

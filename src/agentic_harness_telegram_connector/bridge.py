@@ -135,6 +135,7 @@ class Bridge:
         self.conversations = None
         self.summary = None
         self.background = set()
+        self.transferring = set()
         # Texts the bot itself sent to each conversation: their user-message events
         # are echoes and must not come back to the topic. Other user messages were
         # written in Canvas and are shown.
@@ -166,13 +167,19 @@ class Bridge:
         topic = self.store.get(thread_id)
         if not (topic and topic.conversation_id):
             return False
+        # Known as the bot's own before the request: a poll during it must not show the echo as Canvas's.
+        sent = self.sent_texts.setdefault(topic.conversation_id, [])
+        if text.strip():
+            sent.append(text.strip())
         try:
             await self.agent.send_message(topic.conversation_id, text, images)
-        except ConversationNotFound:
-            await self._session_deleted(thread_id)
+        except Exception as exc:
+            if text.strip():
+                sent.remove(text.strip())
+            if not isinstance(exc, ConversationNotFound):
+                raise
+            await self._session_deleted(thread_id, topic.conversation_id)
             return True
-        if text.strip():
-            self.sent_texts.setdefault(topic.conversation_id, []).append(text.strip())
         await self._clear_suggestions(thread_id)
         self.last_agent_message.pop(thread_id, None)
         return True
@@ -333,7 +340,7 @@ class Bridge:
         elif name == "effort":
             await self._effort_picker(thread_id, cid)
 
-    async def callback(self, thread_id, data):
+    async def callback(self, thread_id, data, message_id=None):
         kind, value = data.split(":", 1)
         if kind == "open":
             await self.open_topic(value)
@@ -345,7 +352,7 @@ class Bridge:
             await self._question_button(thread_id, kind, value)
             return
         if kind == "rs":
-            await self._reply_button(thread_id, int(value))
+            await self._reply_button(thread_id, int(value), message_id)
             return
         topic = self.store.get(thread_id)
         if kind == "agent":
@@ -361,6 +368,10 @@ class Bridge:
             await self.agent.switch_effort(topic.conversation_id, value)
             await self.tg.send(thread_id, f"✅ Effort: {value}")
         elif kind == "tr":
+            if thread_id in self.transferring:
+                await self.tg.send(thread_id, "Передача уже идёт.")
+                return
+            self.transferring.add(thread_id)
             task = asyncio.create_task(self._transfer(thread_id, topic, value))
             self.background.add(task)
             task.add_done_callback(self.background.discard)
@@ -465,7 +476,7 @@ class Bridge:
                 try:
                     await self._poll_topic(topic)
                 except ConversationNotFound:
-                    await self._session_deleted(topic.thread_id)
+                    await self._session_deleted(topic.thread_id, topic.conversation_id)
             except TopicNotFound:
                 self.store.forget(topic.thread_id)
             except httpx.TransportError:
@@ -502,12 +513,18 @@ class Bridge:
             lines.append(f"{icon} [{title}]({self.tg.topic_link(topic.thread_id)}) — {label}")
         bound = {t.conversation_id for t in self.store.bound()}
         free = sum(1 for c in self.conversations if c["id"] not in bound and not self._archived(c))
-        markdown = "📌 **Сессии**\n" + ("\n".join(lines) or "В темах сессий нет.")
-        if free:
-            markdown += f"\n\n{free} {plural(free, 'сессия', 'сессии', 'сессий')} без темы — /sessions"
+        tail = f"\n\n{free} {plural(free, 'сессия', 'сессии', 'сессий')} без темы — /sessions" if free else ""
+        shown = len(lines)
+        while True:
+            more = f"\n… и ещё {len(lines) - shown}" if shown < len(lines) else ""
+            markdown = "📌 **Сессии**\n" + ("\n".join(lines[:shown]) or "В темах сессий нет.") + more + tail
+            chunks = format_markdown(markdown)
+            if len(chunks) == 1 or shown == 0:
+                break
+            shown -= 1
         if markdown == self.summary:
             return
-        text, entities = format_markdown(markdown)[0]
+        text, entities = chunks[0]
         message_id = self.store.get_meta(SUMMARY_KEY)
         if message_id:
             try:
@@ -525,8 +542,11 @@ class Bridge:
     def _archived(conv):
         return (conv.get("tags") or {}).get("archived") == "true"
 
-    async def _session_deleted(self, thread_id):
-        """The session was deleted or archived in the UI: its topic goes too."""
+    async def _session_deleted(self, thread_id, conversation_id):
+        """The session was deleted or archived in the UI: its topic goes too, unless it follows another one by now."""
+        topic = self.store.get(thread_id)
+        if not topic or topic.conversation_id != conversation_id:
+            return
         self.store.forget(thread_id)
         await self.tg.delete_topic(thread_id)
 
@@ -534,7 +554,7 @@ class Bridge:
         events = await self.agent.events_since(topic.conversation_id, topic.last_ts)
         conv = await self.agent.get_conversation(topic.conversation_id)
         if self._archived(conv):
-            await self._session_deleted(topic.thread_id)
+            await self._session_deleted(topic.thread_id, topic.conversation_id)
             return
         await self._forward(topic, events, conv)
         if conv.get("execution_status") == "running":
@@ -628,10 +648,14 @@ class Bridge:
 
     async def _send_mockups(self, thread_id, conv, text):
         """A mockup the agent names comes as a picture and as the HTML file itself."""
-        workdir = (conv.get("workspace") or {}).get("working_dir") or ""
+        workdir = (conv.get("workspace") or {}).get("working_dir")
+        if not workdir:
+            return
+        root = os.path.realpath(workdir)
         for path in find_mockups(text):
-            path = os.path.join(workdir, path)
-            if not os.path.isfile(path):
+            path = os.path.realpath(os.path.join(root, path))
+            # Only files of this session's workspace: a path may point anywhere, symlinks included.
+            if os.path.commonpath([root, path]) != root or not os.path.isfile(path):
                 continue
             key = (path, os.path.getmtime(path))
             if key in self.mockups_sent:
@@ -666,9 +690,12 @@ class Bridge:
         if shown:
             await self.tg.set_buttons(shown[0], None)
 
-    async def _reply_button(self, thread_id, index):
+    async def _reply_button(self, thread_id, index, message_id=None):
         shown = self.suggestions.get(thread_id)
-        if not shown or index >= len(shown[1]):
+        if not shown or index >= len(shown[1]) or (message_id and message_id != shown[0]):
+            # Buttons left from before a restart or an older turn: take them away too.
+            if message_id:
+                await self.tg.set_buttons(message_id, None)
             await self.tg.send(thread_id, SUGGESTIONS_STALE)
             return
         text = shown[1][index]
@@ -712,6 +739,8 @@ class Bridge:
         except Exception as exc:
             log.exception("Transfer of %s failed", topic.conversation_id)
             await self.tg.send(thread_id, error_text(exc))
+        finally:
+            self.transferring.discard(thread_id)
 
     async def _move_to_agent(self, thread_id, topic, profile_id):
         cid = topic.conversation_id
@@ -734,13 +763,16 @@ class Bridge:
         summary = await self.agent.agent_handoff(cid)
         title = topic.title or conv.get("title") or cid
         text, images = transfer_message(title, from_agent, to_agent, reply, user_messages, summary)
-        new = await self.agent.create_conversation(text, conv["workspace"]["working_dir"], profile_id, images or None)
-        self.sent_texts.setdefault(new["id"], []).append(text.strip())
+        # The new session starts empty and gets its message once the old one is paused, so the two
+        # agents never work in the folder at once.
+        new = await self.agent.create_conversation(None, conv["workspace"]["working_dir"], profile_id)
         # The old agent has normally answered and gone idle; a failed stop must not strand the new session.
         try:
             await self.agent.pause(cid)
         except Exception:
             log.warning("Could not pause %s after the transfer", cid, exc_info=True)
+        self.sent_texts.setdefault(new["id"], []).append(text.strip())
+        await self.agent.send_message(new["id"], text, images or None)
         if topic.title or conv.get("title"):
             await self.agent.set_title(new["id"], title)
         self.store.bind(thread_id, new["id"])

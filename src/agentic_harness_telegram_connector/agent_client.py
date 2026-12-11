@@ -44,19 +44,15 @@ class AgentClient:
         return await self._get("/api/agent-profiles")
 
     async def create_conversation(self, text, workdir, profile_id, images=None):
-        return await self._post(
-            "/api/conversations",
-            {
-                "agent_profile_id": profile_id,
-                "workspace": {"kind": "LocalWorkspace", "working_dir": workdir},
-                "initial_message": {
-                    "role": "user",
-                    "content": _content(text, images),
-                    "run": True,
-                },
-                "tags": {"clientsource": "telegram", "workspace": workdir},
-            },
-        )
+        """A new session; it starts working on `text` at once, or waits for a message when text is None."""
+        body = {
+            "agent_profile_id": profile_id,
+            "workspace": {"kind": "LocalWorkspace", "working_dir": workdir},
+            "tags": {"clientsource": "telegram", "workspace": workdir},
+        }
+        if text is not None:
+            body["initial_message"] = {"role": "user", "content": _content(text, images), "run": True}
+        return await self._post("/api/conversations", body)
 
     async def set_title(self, cid, title):
         response = await self.http.patch(f"/api/conversations/{cid}", json={"title": title[:200]})

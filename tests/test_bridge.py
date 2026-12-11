@@ -19,6 +19,8 @@ class FakeAgent:
         self.user_events = {}
         self.handoff = None
         self.uploads = []
+        self.on_send = None
+        self.on_create = None
 
     async def list_profiles(self):
         return {
@@ -34,6 +36,8 @@ class FakeAgent:
 
     async def create_conversation(self, text, workdir, profile_id, images=None):
         self.calls.append(("create", text, workdir, profile_id) + ((images,) if images else ()))
+        if self.on_create:
+            await self.on_create()
         return {"id": "conv-new"}
 
     async def set_title(self, cid, title):
@@ -42,6 +46,8 @@ class FakeAgent:
     async def send_message(self, cid, text, images=None):
         if self.down:
             raise httpx.ConnectError("All connection attempts failed")
+        if self.on_send:
+            await self.on_send()
         if cid in self.deleted:
             raise ConversationNotFound(cid)
         self.calls.append(("send", cid, text) + ((images,) if images else ()))
@@ -1245,13 +1251,15 @@ async def test_transfer_moves_the_task_to_a_new_session(env):
 
     request = agent.calls[0]
     assert request[:2] == ("send", "conv-1") and "codex" in request[2] and "handoff.md" in request[2]
-    create = next(c for c in agent.calls if c[0] == "create")
-    _, text, workdir, profile, images = create
-    assert (workdir, profile, images) == ("/repo", "profile-2", ["data:image/png;base64,AA=="])
+    # The new session starts empty and gets its first message only after the old one is paused,
+    # so the two agents never work in the folder at once.
+    create = ("create", None, "/repo", "profile-2")
+    _, _, text, images = first = next(c for c in agent.calls if c[:2] == ("send", "conv-new"))
+    assert agent.calls.index(create) < agent.calls.index(("pause", "conv-1")) < agent.calls.index(first)
+    assert images == ["data:image/png;base64,AA=="]
     for expected in ('"Парсеры" (claude-code → codex)', "Handoff: .agent/tasks/x/handoff.md",
                      "## Summary\nтесты", "Ускорь списки", "[Attached: image 1]"):
         assert expected in text
-    assert agent.calls.index(("pause", "conv-1")) > agent.calls.index(create)
     assert ("title", "conv-new", "Парсеры") in agent.calls
     assert store.get(7).conversation_id == "conv-new"
     assert store.by_conversation("conv-1") is None
@@ -1266,6 +1274,86 @@ async def test_transfer_goes_on_without_a_handoff_reply(env):
     await bridge.callback(7, "tr:profile-2")
     await asyncio.gather(*bridge.background)
 
-    create = next(c for c in agent.calls if c[0] == "create")
-    assert "did not confirm a handoff update" in create[1]
+    first = next(c for c in agent.calls if c[:2] == ("send", "conv-new"))
+    assert "did not confirm a handoff update" in first[2]
     assert store.get(7).conversation_id == "conv-new"
+
+
+# --- Review fixes ------------------------------------------------------------------
+
+async def test_second_transfer_press_does_not_start_another(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    agent.conversations = [TRANSFER_CONV]
+    await bridge.callback(7, "tr:profile-2")
+    await bridge.callback(7, "tr:profile-2")
+    await asyncio.gather(*bridge.background)
+
+    assert len([c for c in agent.calls if c[0] == "create"]) == 1
+    assert "Передача уже идёт." in texts(tg)
+
+
+async def test_old_session_going_away_does_not_delete_a_rebound_topic(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-new")
+    await bridge._session_deleted(7, "conv-1")
+
+    assert store.get(7).conversation_id == "conv-new"
+    assert tg.deleted_topics == []
+
+
+@pytest.mark.parametrize("outside", ["../other/.agent/tasks/x/mockups/secret.html", "ABSOLUTE"])
+async def test_mockups_outside_the_workspace_are_not_sent(env, tmp_path, outside):
+    bridge, agent, store, tg = env
+    workspace = tmp_path / "repo"
+    secret = tmp_path / "other" / ".agent" / "tasks" / "x" / "mockups" / "secret.html"
+    secret.parent.mkdir(parents=True)
+    workspace.mkdir()
+    secret.write_text("secret")
+    path = str(secret) if outside == "ABSOLUTE" else outside
+    store.bind(7, "conv-1")
+    agent.conversations = [{"id": "conv-1", "execution_status": "idle", "workspace": {"working_dir": str(workspace)}}]
+    await poll_with(bridge, agent, agent_says(f"Макет: `{path}`", "2026-12-03T10:00:00"))
+
+    assert tg.files == [] and tg.photos == []
+
+
+async def test_echo_is_known_before_the_message_reaches_the_server(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    seen = []
+
+    async def on_send():
+        seen.append(list(bridge.sent_texts.get("conv-1", [])))
+
+    agent.on_send = on_send
+    await bridge.text(7, "ещё")
+    assert seen == [["ещё"]]
+
+    agent.down = True
+    with pytest.raises(httpx.ConnectError):
+        await bridge.text(7, "не дошло")
+    assert bridge.sent_texts["conv-1"] == ["ещё"]
+
+
+async def test_summary_of_many_topics_fits_one_message(env):
+    bridge, agent, store, tg = env
+    agent.conversations = []
+    for n in range(200):
+        store.bind(n + 1, f"conv-{n}", title=f"Сессия с длинным названием номер {n}")
+        agent.conversations.append({"id": f"conv-{n}", "title": "x", "execution_status": "running", "tags": {}})
+    await poll_and_summarize(bridge)
+
+    general = [text for thread, text, _ in tg.sent if thread is None]
+    assert len(general) == 1
+    assert len(general[0].encode("utf-16-le")) // 2 <= 4096
+    assert "… и ещё" in general[0]
+
+
+async def test_stale_reply_buttons_are_removed_when_pressed(env):
+    bridge, agent, store, tg = env
+    store.bind(7, "conv-1")
+    await bridge.callback(7, "rs:0", message_id=55)
+
+    assert tg.buttons[55] is None
+    assert "устарели" in tg.sent[-1][1]

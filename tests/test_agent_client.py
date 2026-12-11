@@ -191,3 +191,15 @@ async def test_upload_sends_file_to_path():
 
     assert seen["path"] == "/repo/a.txt"
     assert b"data" in seen["body"] and b'name="file"' in seen["body"]
+
+
+async def test_conversation_can_start_without_a_message():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "conv-1"})
+
+    await make_client(handler).create_conversation(None, "/work", "p")
+
+    assert "initial_message" not in bodies[0]

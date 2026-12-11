@@ -140,3 +140,17 @@ def test_rate_limits_show_their_period():
     ]}
 
     assert "Запросы за 1 ч: 0% · сброс через 1 мин" in context_text({}, limits, now=NOW)
+
+
+def test_progress_fits_telegram_even_with_a_huge_plan():
+    from agentic_harness_telegram_connector.progress import Progress
+
+    progress = Progress(started="2026-12-03T10:00:00")
+    progress.add({"tool_call_id": "a", "title": "😀" * 70, "status": "pending"})
+    plan = [{"content": "😀" * 70, "status": "pending"} for _ in range(60)]
+    text, entities = progress.render(plan)
+
+    size = len(text.encode("utf-16-le")) // 2
+    assert size <= 4096
+    assert all(e["offset"] + e["length"] <= size for e in entities)
+    assert text.rstrip().endswith("😀")  # the current step is kept, older lines go first
