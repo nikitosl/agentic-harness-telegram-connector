@@ -1106,7 +1106,7 @@ async def poll_and_summarize(bridge):
 
 
 async def test_session_without_status_is_listed_and_counted(env):
-    bridge, agent, store, tg = env
+    bridge, agent, _store, tg = env
     agent.conversations = [{"id": "legacy", "title": "Legacy", "tags": {}}]
     await poll_and_summarize(bridge)
     assert "1 сессия без темы" in tg.sent[-1][1]
