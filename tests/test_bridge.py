@@ -1105,6 +1105,16 @@ async def poll_and_summarize(bridge):
     await bridge.update_summary()
 
 
+async def test_session_without_status_is_listed_and_counted(env):
+    bridge, agent, store, tg = env
+    agent.conversations = [{"id": "legacy", "title": "Legacy", "tags": {}}]
+    await poll_and_summarize(bridge)
+    assert "1 сессия без темы" in tg.sent[-1][1]
+
+    await bridge.command(None, "sessions")
+    assert tg.sent[-1][2] == [("Legacy", "open:legacy")]
+
+
 async def test_pinned_summary_lists_topic_sessions_and_updates_on_change(env):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1", title="Парсеры")

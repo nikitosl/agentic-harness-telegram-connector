@@ -467,7 +467,7 @@ class Bridge:
             await self.tg.send(None, "Незаконченных сессий без темы нет.")
             return
         lines = [
-            f"{STATUS_ICONS.get(c['execution_status'], '•')} {self._title(c)} · {c['execution_status']}"
+            f"{STATUS_ICONS.get(c.get('execution_status'), '•')} {self._title(c)} · {c.get('execution_status', '?')}"
             for c in free
         ]
         buttons = [(self._title(c), f"open:{c['id']}") for c in free]
@@ -478,7 +478,7 @@ class Bridge:
         bound = {t.conversation_id for t in self.store.bound()}
         return [
             c for c in conversations
-            if c["id"] not in bound and not self._archived(c) and c["execution_status"] != "finished"
+            if c["id"] not in bound and not self._archived(c) and c.get("execution_status") != "finished"
         ]
 
     @staticmethod
