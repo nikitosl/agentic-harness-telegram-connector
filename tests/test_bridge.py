@@ -394,14 +394,15 @@ async def test_sessions_lists_unbound_unarchived_conversations(env):
     agent.conversations = [
         {"id": "conv-1", "title": "Bound", "execution_status": "idle", "tags": {}},
         {"id": "conv-2", "title": "Free", "execution_status": "running", "tags": {}},
-        {"id": "conv-3", "title": "Old", "execution_status": "finished", "tags": {"archived": "true"}},
+        {"id": "conv-3", "title": "Old", "execution_status": "idle", "tags": {"archived": "true"}},
+        {"id": "conv-4", "title": "Done", "execution_status": "finished", "tags": {}},
     ]
     store.bind(7, "conv-1")
     await bridge.command(None, "sessions")
 
     thread, text, buttons = tg.sent[-1]
     assert thread is None
-    assert "Free" in text and "Bound" not in text and "Old" not in text
+    assert "Free" in text and "Bound" not in text and "Old" not in text and "Done" not in text
     assert buttons == [("Free", "open:conv-2")]
 
 
@@ -1104,6 +1105,16 @@ async def poll_and_summarize(bridge):
     await bridge.update_summary()
 
 
+async def test_session_without_status_is_listed_and_counted(env):
+    bridge, agent, _store, tg = env
+    agent.conversations = [{"id": "legacy", "title": "Legacy", "tags": {}}]
+    await poll_and_summarize(bridge)
+    assert "1 сессия без темы" in tg.sent[-1][1]
+
+    await bridge.command(None, "sessions")
+    assert tg.sent[-1][2] == [("Legacy", "open:legacy")]
+
+
 async def test_pinned_summary_lists_topic_sessions_and_updates_on_change(env):
     bridge, agent, store, tg = env
     store.bind(7, "conv-1", title="Парсеры")
@@ -1112,6 +1123,7 @@ async def test_pinned_summary_lists_topic_sessions_and_updates_on_change(env):
         {"id": "conv-1", "title": "Парсеры", "execution_status": "finished", "tags": {}},
         {"id": "conv-2", "title": "Отчёт", "execution_status": "running", "tags": {}},
         {"id": "conv-3", "title": "Без темы", "execution_status": "idle", "tags": {}},
+        {"id": "conv-4", "title": "Закончена", "execution_status": "finished", "tags": {}},
     ]
     await poll_and_summarize(bridge)
 
