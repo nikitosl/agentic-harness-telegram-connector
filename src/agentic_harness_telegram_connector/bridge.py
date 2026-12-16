@@ -462,10 +462,9 @@ class Bridge:
         await self.tg.send(thread_id, f"📁 Папка: {path}")
 
     async def _sessions(self):
-        bound = {t.conversation_id for t in self.store.bound()}
-        free = [c for c in await self.agent.list_conversations() if c["id"] not in bound and not self._archived(c)]
+        free = self._free(await self.agent.list_conversations())
         if not free:
-            await self.tg.send(None, "Все сессии уже в темах.")
+            await self.tg.send(None, "Незаконченных сессий без темы нет.")
             return
         lines = [
             f"{STATUS_ICONS.get(c['execution_status'], '•')} {self._title(c)} · {c['execution_status']}"
@@ -473,6 +472,14 @@ class Bridge:
         ]
         buttons = [(self._title(c), f"open:{c['id']}") for c in free]
         await self.tg.send(None, "Сессии без темы:\n" + "\n".join(lines), buttons=buttons)
+
+    def _free(self, conversations):
+        """Sessions /sessions offers to attach: no topic yet, not archived, not finished."""
+        bound = {t.conversation_id for t in self.store.bound()}
+        return [
+            c for c in conversations
+            if c["id"] not in bound and not self._archived(c) and c["execution_status"] != "finished"
+        ]
 
     @staticmethod
     def _title(conv):
@@ -536,8 +543,7 @@ class Bridge:
             icon, label = SUMMARY_STATUS.get(conv["execution_status"], ("•", conv["execution_status"]))
             title = _markdown_escape(topic.title or self._title(conv))
             lines.append(f"{icon} [{title}]({self.tg.topic_link(topic.thread_id)}) — {label}")
-        bound = {t.conversation_id for t in self.store.bound()}
-        free = sum(1 for c in self.conversations if c["id"] not in bound and not self._archived(c))
+        free = len(self._free(self.conversations))
         tail = f"\n\n{free} {plural(free, 'сессия', 'сессии', 'сессий')} без темы — /sessions" if free else ""
         shown = len(lines)
         while True:

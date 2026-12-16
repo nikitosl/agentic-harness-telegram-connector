@@ -27,7 +27,8 @@ independent community integration, not an official Telegram project.
   recognised text in the topic, and handle it like the same text typed.
 - Keep a pinned summary of every topic's session and its status in General,
   and say once when the Agent Server goes away and when it is back.
-- Use `/sessions` to attach conversations that do not have a topic yet.
+- Use `/sessions` to attach conversations that do not have a topic yet; finished
+  and archived ones are not listed.
 - Control a session with `/pause`, `/interrupt`, `/run`, `/model`, and
   `/effort`; see its model, context use, and spend with `/context`; move the
   task to another agent with `/transfer`, as the UI does.
