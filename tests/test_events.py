@@ -71,6 +71,20 @@ def test_links_to_local_files_stay_plain_text():
     assert [e["url"] for e in entities if e["type"] == "text_link"] == ["https://example.com/docs"]
 
 
+def test_web_links_without_a_host_stay_plain_text():
+    [(_, entities)] = format_markdown("[a](https:///Users/me/a.py) [b](https://) [c](http://[::1)")
+
+    assert not [e for e in entities if e["type"] == "text_link"]
+
+
+def test_telegram_and_mail_links_are_kept():
+    [(_, entities)] = format_markdown("[u](tg:user?id=1) [r](tg://resolve?domain=x) [m](mailto:a@b.c)")
+
+    assert [e["url"] for e in entities if e["type"] == "text_link"] == [
+        "tg:user?id=1", "tg://resolve?domain=x", "mailto:a@b.c",
+    ]
+
+
 def test_table_becomes_monospace_block():
     [(text, entities)] = format_markdown("| A | B |\n|---|---|\n| 1 | 2 |")
 
