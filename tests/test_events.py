@@ -61,6 +61,16 @@ def test_markdown_becomes_telegram_entities():
     assert any(e["type"] == "pre" and e.get("language") == "python" for e in entities)
 
 
+def test_links_to_local_files_stay_plain_text():
+    # Telegram rejects the whole message when a link has no host ("url host is empty").
+    [(text, entities)] = format_markdown(
+        "См. [helper.mjs:38](/Users/me/src/helper.mjs:38) и [docs](https://example.com/docs)"
+    )
+
+    assert "helper.mjs:38" in text
+    assert [e["url"] for e in entities if e["type"] == "text_link"] == ["https://example.com/docs"]
+
+
 def test_table_becomes_monospace_block():
     [(text, entities)] = format_markdown("| A | B |\n|---|---|\n| 1 | 2 |")
 
