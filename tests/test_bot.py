@@ -74,14 +74,22 @@ class RecordingBot:
     def __init__(self, photo_error=None):
         self.calls = []
         self.photo_error = photo_error
+        self.entity_error = None
 
     async def send_message(self, chat_id, text, **kwargs):
+        if self.entity_error and kwargs.get("entities"):
+            raise BadRequest(self.entity_error)
         self.calls.append(("send", text, kwargs))
 
         class Sent:
             message_id = 5
 
         return Sent()
+
+    async def edit_message_text(self, text, **kwargs):
+        if self.entity_error and kwargs.get("entities"):
+            raise BadRequest(self.entity_error)
+        self.calls.append(("edit", text, kwargs))
 
     async def send_photo(self, chat_id, photo, **kwargs):
         if self.photo_error:
@@ -101,6 +109,21 @@ async def test_entities_are_sent_with_the_text():
 
     entity = recorder.calls[0][2]["entities"][0]
     assert (entity.type, entity.offset, entity.length) == ("bold", 0, 6)
+
+
+async def test_text_telegram_cannot_format_is_sent_plain():
+    # A rejected entity must not block the topic: the same event would be retried forever.
+    recorder = RecordingBot()
+    recorder.entity_error = "Entity url '/a.py' is invalid: url host is empty"
+    adapter = bot.TelegramAdapter(recorder, -100)
+    bold = [{"type": "bold", "offset": 0, "length": 6}]
+
+    assert await adapter.send(7, "Готово", entities=bold) == 5
+    await adapter.edit(5, "Готово", entities=bold)
+
+    assert [(kind, text, kwargs["entities"]) for kind, text, kwargs in recorder.calls] == [
+        ("send", "Готово", None), ("edit", "Готово", None),
+    ]
 
 
 def test_copy_buttons_put_text_into_the_clipboard():

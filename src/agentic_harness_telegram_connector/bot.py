@@ -96,7 +96,10 @@ class TelegramAdapter:
                 entities=self._entities(entities),
             )
         except BadRequest as exc:
-            _raise_if_topic_gone(exc, thread_id)
+            if not entities or "thread not found" in str(exc).lower():
+                _raise_if_topic_gone(exc, thread_id)
+            log.warning("Telegram refused the formatting, sending plain text: %s", exc)
+            return await self.send(thread_id, text, buttons)
         return message.message_id
 
     async def edit(self, message_id, text, buttons=None, entities=None):
@@ -106,8 +109,12 @@ class TelegramAdapter:
                 entities=self._entities(entities),
             )
         except BadRequest as exc:
-            if "not modified" not in str(exc).lower():
+            if "not modified" in str(exc).lower():
+                return
+            if not entities:
                 raise
+            log.warning("Telegram refused the formatting, editing to plain text: %s", exc)
+            await self.edit(message_id, text, buttons)
 
     async def set_buttons(self, message_id, buttons):
         try:
