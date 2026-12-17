@@ -1,5 +1,6 @@
 import base64
 import re
+from urllib.parse import urlsplit
 
 import telegramify_markdown
 
@@ -54,10 +55,21 @@ def render_event(event):
 def format_markdown(markdown, limit=TELEGRAM_LIMIT):
     """Agent Markdown as Telegram messages: (text, entities) pairs, each within the length limit."""
     text, entities = telegramify_markdown.convert(markdown)
+    entities = [e for e in entities if e.type != "text_link" or _link_ok(e.url)]
     return [
         (chunk, [entity.to_dict() for entity in chunk_entities])
         for chunk, chunk_entities in telegramify_markdown.split_entities(text, entities, limit)
     ]
+
+
+def _link_ok(url):
+    """Telegram rejects the whole message when a link is not a web address, e.g. a local file path."""
+    try:
+        parts = urlsplit(url)
+        scheme, host = parts.scheme.lower(), parts.hostname
+    except ValueError:
+        return False
+    return scheme in ("tg", "mailto") or (scheme in ("http", "https") and bool(host))
 
 
 def tool_images(event):
